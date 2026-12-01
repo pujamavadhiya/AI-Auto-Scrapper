@@ -8,12 +8,12 @@ export class ContactFinderAdapter implements IResearchAdapter {
     id: 'contact-finder',
     name: 'Decision Maker Email & Phone Finder (WizLeads + LeadOcean)',
     description:
-      'Extracts verified work/personal emails and direct mobile numbers using WizLeads API & LeadOcean API waterfall.',
-    badge: 'WizLeads + LeadOcean',
+      'Extracts verified work/personal emails via WizLeads API and direct phone numbers + backup emails via LeadOcean API.',
+    badge: 'WizLeads Email + LeadOcean',
     category: 'Direct Outreach',
     inputRequirements: ['Company Name / Domain', 'Decision Maker Name', 'Decision Maker LinkedIn URL'],
     outputFields: ['Email', 'Phone', 'Enrich Status', 'Enrich Source', 'Confidence Score'],
-    integrationNote: 'Waterfall tries WizLeads API (SMTP-verified work email + mobile phone) first, then LeadOcean API for missing records.',
+    integrationNote: 'WizLeads finds verified Email IDs only; LeadOcean handles Phone Numbers and backup Emails.',
   };
 
   async enrichSingle(record: EnrichmentRecord, config?: ResearchConfig): Promise<EnrichmentRecord> {

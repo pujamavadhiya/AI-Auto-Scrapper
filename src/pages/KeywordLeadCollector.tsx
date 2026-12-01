@@ -124,7 +124,6 @@ export const KeywordLeadCollector: React.FC = () => {
   const [collectorEngine, setCollectorEngine] = useState<'auto' | 'wizleads' | 'serp'>('auto');
   const [salesnavUrl, setSalesnavUrl] = useState('');
   const [enrichEmails, setEnrichEmails] = useState(false);
-  const [enrichPhones, setEnrichPhones] = useState(false);
 
   // Natural Language Idea State
   const [ideaText, setIdeaText] = useState('');
@@ -335,7 +334,6 @@ export const KeywordLeadCollector: React.FC = () => {
           engine: collectorEngine,
           salesnavUrl: salesnavUrl.trim() || undefined,
           enrichEmails,
-          enrichPhones,
           geminiApiKey: effectiveGeminiKey,
           serpapiKey: effectiveSerpapiKey,
           serperKey: effectiveSerperKey,
@@ -984,15 +982,6 @@ export const KeywordLeadCollector: React.FC = () => {
                         className="w-3.5 h-3.5 text-violet-600 rounded border-slate-300"
                       />
                       <span>Enrich Work Emails via WizLeads</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={enrichPhones}
-                        onChange={(e) => setEnrichPhones(e.target.checked)}
-                        className="w-3.5 h-3.5 text-violet-600 rounded border-slate-300"
-                      />
-                      <span>Enrich Mobile Numbers via WizLeads</span>
                     </label>
                   </div>
                 )}

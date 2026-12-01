@@ -1354,7 +1354,6 @@ class StartCollectorPayload(BaseModel):
     engine: Optional[str] = "auto"  # "auto" | "wizleads" | "serp"
     salesnavUrl: Optional[str] = None
     enrichEmails: Optional[bool] = False
-    enrichPhones: Optional[bool] = False
     geminiApiKey: Optional[str] = None
     gemini_api_key: Optional[str] = None
     serpapiKey: Optional[str] = None
@@ -1386,7 +1385,6 @@ def _run_wizleads_collector_scrape(
     search_type: str = "profiles",
     salesnav_url: Optional[str] = None,
     enrich_emails: bool = False,
-    enrich_phones: bool = False,
     stop_event: Optional[threading.Event] = None,
 ) -> List[Dict[str, Any]]:
     """
@@ -1431,7 +1429,6 @@ def _run_wizleads_collector_scrape(
                 "Title": norm.get("Title", ""),
                 "Profile URL": norm.get("Profile URL", ""),
                 "Email": norm.get("Email", ""),
-                "Phone": norm.get("Phone", ""),
                 "Location": norm.get("Location", ""),
                 "Decision maker name": norm.get("Full name", ""),
                 "Decision maker title": norm.get("Title", ""),
@@ -1452,7 +1449,6 @@ def _run_wizleads_collector_scrape(
             task_type=wl_task_type,
             name=f"AutoScrapper_{int(time.time())}{flag}",
             enrich_emails=enrich_emails and not is_company,
-            enrich_phones=enrich_phones and not is_company,
             split_searches=cfg.target_count > 1000,
         )
         task["progressMessage"] = f"WizLeads scraping task {wl_tid} running..."
@@ -1501,14 +1497,14 @@ def _run_wizleads_collector_scrape(
     task["totalCollected"] = len(collected)
     task["progressMessage"] = f"WizLeads found {latest_run.get('count', len(collected))} total matches ({len(collected)} loaded)."
 
-    # If user wants more than 25 results OR wants emails/phones enriched in-place, run AI search scraping task
+    # If user wants more than 25 results OR wants work emails enriched in-place, run AI search scraping task
     need_full_task = (
         not (stop_event and stop_event.is_set())
         and view.get("job_id")
         and latest_run.get("run") is not None
         and (
             (cfg.target_count > 25 and int(latest_run.get("count") or 0) > len(collected))
-            or (not is_company and (enrich_emails or enrich_phones))
+            or (not is_company and enrich_emails)
         )
     )
 
@@ -1522,7 +1518,6 @@ def _run_wizleads_collector_scrape(
                 name=f"AutoScrapper_{kw_str[:20]}{flag}",
                 preview=cfg.target_count <= 100,
                 enrich_emails=enrich_emails and not is_company,
-                enrich_phones=enrich_phones and not is_company,
             )
             if wl_tid:
                 full_raw = wl_client.poll_and_download_task(
@@ -1556,7 +1551,6 @@ def _run_collector_thread(
     engine: str = "auto",
     salesnav_url: Optional[str] = None,
     enrich_emails: bool = False,
-    enrich_phones: bool = False,
 ):
     task = COLLECTOR_TASKS[task_id]
     stop_evt = threading.Event()
@@ -1621,7 +1615,6 @@ def _run_collector_thread(
                     search_type=search_type,
                     salesnav_url=salesnav_url,
                     enrich_emails=enrich_emails,
-                    enrich_phones=enrich_phones,
                     stop_event=stop_evt,
                 )
                 used_wizleads = True
@@ -1883,7 +1876,6 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
             engine,
             salesnav_url,
             bool(payload.enrichEmails),
-            bool(payload.enrichPhones),
         ),
         daemon=True,
     )
@@ -3012,23 +3004,18 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
         note_parts: List[str] = []
         wl_credit_err: Optional[WizLeadsCreditError] = None
 
-        # STEP 1: WizLeads (waterfall or wizleads mode)
-        if provider_mode in ("waterfall", "wizleads") and wl_client:
+        # STEP 1: WizLeads Email Finder only (waterfall or wizleads mode — never extracts phone numbers)
+        if provider_mode in ("waterfall", "wizleads") and wl_client and not found_email:
             try:
                 wl_res = wl_client.enrich_person_contact(
                     name=str(person_name).strip(),
                     website=str(comp_site).strip(),
                     linkedin_url=str(person_li).strip(),
-                    want_email=not bool(found_email),
-                    want_phone=not bool(found_phone),
+                    want_email=True,
                 )
-                if wl_res.get("email") and not found_email:
+                if wl_res.get("email"):
                     found_email = wl_res["email"]
                     sources_used.append("WizLeads")
-                if wl_res.get("phone") and not found_phone:
-                    found_phone = wl_res["phone"]
-                    if "WizLeads" not in sources_used:
-                        sources_used.append("WizLeads")
                 if wl_res.get("notes"):
                     note_parts.append(wl_res["notes"])
             except WizLeadsCreditError as wce:
@@ -3049,7 +3036,7 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
                         "results": enriched_results,
                     }
 
-        # STEP 2: LeadOcean (leadocean mode OR waterfall fallback when email/phone still missing)
+        # STEP 2: LeadOcean (leadocean mode OR waterfall for phone numbers + email fallback)
         if provider_mode == "leadocean" or (provider_mode == "waterfall" and lo_enricher and (not found_email or not found_phone)):
             if lo_enricher:
                 res = lo_enricher.enrich_single(

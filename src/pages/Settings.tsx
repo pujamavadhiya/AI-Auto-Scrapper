@@ -795,14 +795,14 @@ export const Settings: React.FC = () => {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <Key className="w-4 h-4 text-violet-600" />
-              <CardTitle className="text-base">WizLeads Platform API (Profile Search, Company Search, LinkedIn, Email & Phone)</CardTitle>
+              <CardTitle className="text-base">WizLeads Platform API (Decision Makers, LinkedIn Profiles, Company Search & Email Finder)</CardTitle>
             </div>
             <Badge variant="default" className="text-[10px] font-semibold bg-violet-100 text-violet-700 border-violet-200">
               Unified Multi-Module Engine
             </Badge>
           </div>
           <CardDescription className="text-xs">
-            Integrates WizLeads across Email & Phone Finder (with LeadOcean waterfall), Decision Maker & LinkedIn Finder (with SerpApi/Serper), Keyword Scraper (Profiles & Companies), and Company Website Finder.
+            Integrates WizLeads across Email Finder (with LeadOcean for Phone Numbers), Decision Maker & LinkedIn Finder (with SerpApi/Serper), Keyword Scraper (Profiles & Companies), and Company Website Finder.
           </CardDescription>
         </CardHeader>
 

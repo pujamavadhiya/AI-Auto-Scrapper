@@ -584,7 +584,7 @@ def find_decision_maker_wizleads(
                 "company_linkedin": norm_row.get("Company LinkedIn URL") or resolved_company_li,
                 "company_website": norm_row.get("Company website") or resolved_website,
                 "email": norm_row.get("Email") or "",
-                "phone": norm_row.get("Phone") or "",
+                "phone": "",
             }
             if best is None or (cand["rank"], -cand["match"]) < (best["rank"], -best["match"]):
                 best = cand

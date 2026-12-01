@@ -754,8 +754,8 @@ export const ContactFinder: React.FC = () => {
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'waterfall', label: 'Waterfall (WizLeads + LeadOcean)' },
-                  { id: 'wizleads', label: 'WizLeads Only' },
+                  { id: 'waterfall', label: 'Waterfall (WizLeads Email + LeadOcean Phone/Email)' },
+                  { id: 'wizleads', label: 'WizLeads Only (Email ID Only)' },
                   { id: 'leadocean', label: 'LeadOcean Only' },
                 ] as const
               ).map((opt) => (
@@ -1115,7 +1115,7 @@ export const ContactFinder: React.FC = () => {
                   className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-violet-500/20"
                 />
                 <p className="text-[11px] text-slate-500">
-                  Finds SMTP-verified work/personal emails & mobile numbers (used first in Waterfall mode).
+                  Finds SMTP-verified work/personal emails only (no phone extraction via WizLeads).
                 </p>
               </div>
 

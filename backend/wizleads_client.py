@@ -7,7 +7,6 @@ Supports:
 - Sales Navigator URL Search Preview & Scraping Tasks (salesnav-profile, salesnav-company)
 - Work Email Finder (/email/find-email) & Personal Email Finder (/email/find-personal-email)
 - Email Verification (/email/verify-email)
-- Mobile Phone Number Finder (/public/phone-number)
 - Profile Enrichment (/public/enrich/profile)
 - Company Enrichment & LinkedIn ID Resolution (/public/enrich/company, /public/company-linkedin-id)
 
@@ -91,7 +90,7 @@ def extract_linkedin_urn(li_url: str) -> Optional[str]:
 
 
 def normalize_linkedin_profile_input(li_url: str) -> str:
-    """Normalizes a LinkedIn profile URL or slug for /public/phone-number."""
+    """Normalizes a LinkedIn profile URL or slug."""
     s = (li_url or "").strip()
     if not s:
         return ""
@@ -269,35 +268,20 @@ class WizLeadsClient:
             return {"email": clean, "status": "error", "error": self._extract_detail(resp)}
         return {"email": clean, "status": "unknown"}
 
-    def find_phone(self, li_url: str) -> Dict[str, Any]:
-        """Calls GET /public/phone-number (works with /in/<slug>, /in/<URN>, or /sales/lead/<URN>)."""
-        clean_li = normalize_linkedin_profile_input(li_url)
-        if not clean_li:
-            return {"phone": None, "error": "Missing LinkedIn profile URL"}
-        resp = self._request("GET", "/public/phone-number", params={"li_url": clean_li}, timeout=45)
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code in (400, 422, 503):
-            return {"phone": None, "error": self._extract_detail(resp) or f"HTTP {resp.status_code}"}
-        return {"phone": None, "error": self._extract_detail(resp) or f"HTTP {resp.status_code}"}
-
     def enrich_person_contact(
         self,
         name: str = "",
         website: str = "",
         linkedin_url: str = "",
         want_email: bool = True,
-        want_phone: bool = True,
     ) -> Dict[str, Any]:
         """
-        Combined contact enrichment via WizLeads:
+        Email-only enrichment via WizLeads (never extracts phone numbers):
         - Finds work email (GET /email/find-email)
         - Falls back to personal email (GET /email/find-personal-email) if URN available
-        - Finds mobile phone (GET /public/phone-number) using LinkedIn profile URL
-        - If LinkedIn URN is present and details still missing, checks /public/enrich/profile
+        - If LinkedIn URN is present and email still missing, checks /public/enrich/profile
         """
         email = ""
-        phone = ""
         email_provider = ""
         catchall = ""
         notes: List[str] = []
@@ -321,27 +305,16 @@ class WizLeadsClient:
                     email = str(pres["email"]).strip()
                     notes.append("Personal email via WizLeads")
 
-        if want_phone and linkedin_url:
-            ph = self.find_phone(linkedin_url)
-            if ph.get("phone"):
-                phone = str(ph["phone"]).strip()
-                notes.append("Phone via WizLeads")
-            elif ph.get("error"):
-                notes.append(f"Phone: {ph['error']}")
-
-        # If URN is available and still missing either email or phone, check public profile enrichment
+        # If URN is available and email is still missing, check public profile enrichment for emailPersonal
         urn = extract_linkedin_urn(linkedin_url)
-        if urn and ((want_email and not email) or (want_phone and not phone)):
+        if urn and want_email and not email:
             try:
                 profs = self.enrich_profile([urn])
                 if profs:
                     p0 = profs[0]
-                    if want_email and not email and p0.get("emailPersonal"):
+                    if p0.get("emailPersonal"):
                         email = str(p0["emailPersonal"]).strip()
                         notes.append("Profile email via WizLeads")
-                    if want_phone and not phone and p0.get("phoneNumbers"):
-                        phone = str(p0["phoneNumbers"]).split(",")[0].strip()
-                        notes.append("Profile phone via WizLeads")
             except WizLeadsCreditError:
                 raise
             except Exception:
@@ -349,7 +322,7 @@ class WizLeadsClient:
 
         return {
             "email": email,
-            "phone": phone,
+            "phone": "",
             "provider": email_provider,
             "catchall": catchall,
             "notes": "; ".join(notes),
@@ -471,13 +444,12 @@ class WizLeadsClient:
         name: Optional[str] = None,
         preview: bool = False,
         enrich_emails: bool = False,
-        enrich_phones: bool = False,
     ) -> str:
         payload: Dict[str, Any] = {
             "run": int(run),
             "preview": bool(preview),
             "enrich_emails": bool(enrich_emails),
-            "enrich_phones": bool(enrich_phones),
+            "enrich_phones": False,
         }
         if name:
             payload["name"] = name
@@ -492,7 +464,6 @@ class WizLeadsClient:
         task_type: str = "salesnav-profile",
         name: str = "AutoScrapper Task",
         enrich_emails: bool = False,
-        enrich_phones: bool = False,
         split_searches: bool = True,
         end_page: Optional[int] = None,
     ) -> str:
@@ -508,7 +479,7 @@ class WizLeadsClient:
                 "useAccountless": True,
                 "splitSearches": bool(split_searches) and len(formatted_links) <= 5,
                 "enrichEmails": bool(enrich_emails) if task_type == "salesnav-profile" else False,
-                "enrichPhones": bool(enrich_phones) if task_type == "salesnav-profile" else False,
+                "enrichPhones": False,
             },
         }
         resp = self._request("POST", "/tasks/add", json_body=payload, timeout=45)
@@ -642,7 +613,6 @@ def normalize_wizleads_profile_row(row: Dict[str, Any]) -> Dict[str, Any]:
     company_size = _pick(row, ["companySize", "company_size", "Company size", "headcount", "employee_count", "employees", "size"])
     location = _pick(row, ["location", "Location", "geoLocation", "country", "city", "region"])
     email = _pick(row, ["email", "Email", "workEmail", "work_email", "enriched_email", "emailPersonal"])
-    phone = _pick(row, ["phone", "Phone", "mobile", "phoneNumber", "phone_number", "enriched_phone", "phoneNumbers"])
 
     return {
         "Full name": full_name,
@@ -655,7 +625,7 @@ def normalize_wizleads_profile_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "Location": location,
         "Profile URL": li_url,
         "Email": email,
-        "Phone": phone,
+        "Phone": "",
         "Decision maker name": full_name,
         "Decision maker title": title,
         "Decision maker LinkedIn URL": li_url,
