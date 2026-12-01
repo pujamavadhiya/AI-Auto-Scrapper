@@ -24,7 +24,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (k.gemini_api_key !== undefined) settingsUpdate.geminiApiKey = k.gemini_api_key;
     if (k.leadocean_api_key !== undefined) settingsUpdate.leadoceanApiKey = k.leadocean_api_key;
     if (k.leadocean_endpoint !== undefined) settingsUpdate.leadoceanEndpoint = k.leadocean_endpoint || 'https://api.leadocean.io/v1/people/enrich';
-    if (k.default_engine !== undefined) settingsUpdate.defaultDecisionMakerEngine = (k.default_engine as 'serpapi' | 'serper') || 'serpapi';
+    if (k.wizleads_api_key !== undefined) settingsUpdate.wizleadsApiKey = k.wizleads_api_key;
+    if (k.default_engine !== undefined) settingsUpdate.defaultDecisionMakerEngine = (k.default_engine as 'serpapi' | 'serper' | 'wizleads' | 'waterfall') || 'serpapi';
     if (k.openai_api_key !== undefined) settingsUpdate.openAiApiKey = k.openai_api_key;
 
     storageService.saveSettings(settingsUpdate);

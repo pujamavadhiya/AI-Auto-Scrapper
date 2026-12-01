@@ -41,7 +41,7 @@ export const DecisionMakerFinder: React.FC = () => {
   // Out of credits pause / resume state
   const [outOfCredits, setOutOfCredits] = useState<{
     active: boolean;
-    provider: 'serpapi' | 'serper';
+    provider: 'serpapi' | 'serper' | 'wizleads';
     message: string;
   } | null>(null);
 
@@ -55,23 +55,27 @@ export const DecisionMakerFinder: React.FC = () => {
   // Bulk paste text state
   const [bulkPasteText, setBulkPasteText] = useState('');
 
-  // Engine selection state: 'serpapi' | 'serper'
-  const [selectedEngine, setSelectedEngine] = useState<'serpapi' | 'serper'>(() => {
-    return storageService.getSettings()?.defaultDecisionMakerEngine || 'serpapi';
+  // Engine selection state: 'serpapi' | 'serper' | 'wizleads' | 'waterfall'
+  const [selectedEngine, setSelectedEngine] = useState<'serpapi' | 'serper' | 'wizleads' | 'waterfall'>(() => {
+    return (storageService.getSettings()?.defaultDecisionMakerEngine as any) || 'serpapi';
   });
 
-  // Backend config status for both SerpApi and Serper
+  // Backend config status for SerpApi, Serper, and WizLeads
   const [serverConfig, setServerConfig] = useState<{
     hasSerpApiKey: boolean;
     serpApiKeyPreview: string;
     hasSerperApiKey: boolean;
     serperApiKeyPreview: string;
+    hasWizLeadsKey: boolean;
+    wizleadsKeyPreview: string;
     defaultEngine: string;
   }>({
     hasSerpApiKey: false,
     serpApiKeyPreview: 'checking...',
     hasSerperApiKey: false,
     serperApiKeyPreview: 'checking...',
+    hasWizLeadsKey: false,
+    wizleadsKeyPreview: 'checking...',
     defaultEngine: 'serpapi',
   });
 
@@ -124,6 +128,8 @@ export const DecisionMakerFinder: React.FC = () => {
             serpApiKeyPreview: data.serpApiKeyPreview || data.keyPreview || 'missing',
             hasSerperApiKey: !!data.hasSerperApiKey,
             serperApiKeyPreview: data.serperApiKeyPreview || 'missing',
+            hasWizLeadsKey: !!data.hasWizLeadsKey,
+            wizleadsKeyPreview: data.wizleadsKeyPreview || 'missing',
             defaultEngine: data.defaultEngine || 'serpapi',
           });
         }
@@ -139,7 +145,16 @@ export const DecisionMakerFinder: React.FC = () => {
     if (!cleanKey) return;
     setIsSavingInlineKey(true);
     try {
-      if (selectedEngine === 'serper') {
+      if (selectedEngine === 'wizleads') {
+        await updateKeys({ wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey });
+        storageService.saveSettings({ wizleadsApiKey: cleanKey });
+        setConfig((prev) => ({ ...prev, wizleadsApiKey: cleanKey }));
+        setServerConfig((prev) => ({
+          ...prev,
+          hasWizLeadsKey: true,
+          wizleadsKeyPreview: cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4),
+        }));
+      } else if (selectedEngine === 'serper') {
         await updateKeys({ serper_key: cleanKey, serperKey: cleanKey });
         storageService.saveSettings({ serperApiKey: cleanKey });
         setConfig((prev) => ({ ...prev, serperApiKey: cleanKey, serperKey: cleanKey }));
@@ -165,14 +180,16 @@ export const DecisionMakerFinder: React.FC = () => {
           method: 'POST',
           headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(
-            selectedEngine === 'serper'
+            selectedEngine === 'wizleads'
+              ? { wizleadsApiKey: cleanKey, wizleadsKey: cleanKey }
+              : selectedEngine === 'serper'
               ? { serperKey: cleanKey, serperApiKey: cleanKey }
               : { serpapiKey: cleanKey, serpApiKey: cleanKey }
           ),
         });
       }
       setInlineKeyInput('');
-      alert(`${selectedEngine === 'serper' ? 'Serper.dev' : 'SerpApi'} key saved successfully!`);
+      alert(`${selectedEngine === 'wizleads' ? 'WizLeads' : selectedEngine === 'serper' ? 'Serper.dev' : 'SerpApi'} key saved successfully!`);
     } catch (e: any) {
       alert(`Failed to save key: ${e.message}`);
     } finally {
@@ -357,12 +374,29 @@ export const DecisionMakerFinder: React.FC = () => {
 
     try {
       const activeSettings = storageService.getSettings();
-      const effectiveSerperKey = selectedEngine === 'serper'
-        ? (overrideKey?.trim() || config.serperApiKey || config.serperKey || activeSettings?.serperApiKey)
-        : undefined;
-      const effectiveSerpApiKey = selectedEngine === 'serpapi'
-        ? (overrideKey?.trim() || config.serpApiKey || config.serpapiKey || activeSettings?.serpApiKey)
-        : undefined;
+      const effectiveSerperKey =
+        selectedEngine === 'serper' || selectedEngine === 'waterfall'
+          ? (overrideKey && outOfCredits?.provider === 'serper' ? overrideKey.trim() : '') ||
+            (selectedEngine === 'serper' ? overrideKey?.trim() : '') ||
+            config.serperApiKey ||
+            config.serperKey ||
+            activeSettings?.serperApiKey
+          : undefined;
+      const effectiveSerpApiKey =
+        selectedEngine === 'serpapi' || selectedEngine === 'waterfall'
+          ? (overrideKey && outOfCredits?.provider === 'serpapi' ? overrideKey.trim() : '') ||
+            (selectedEngine === 'serpapi' ? overrideKey?.trim() : '') ||
+            config.serpApiKey ||
+            config.serpapiKey ||
+            activeSettings?.serpApiKey
+          : undefined;
+      const effectiveWizLeadsKey =
+        selectedEngine === 'wizleads' || selectedEngine === 'waterfall'
+          ? (overrideKey && outOfCredits?.provider === 'wizleads' ? overrideKey.trim() : '') ||
+            (selectedEngine === 'wizleads' ? overrideKey?.trim() : '') ||
+            config.wizleadsApiKey ||
+            activeSettings?.wizleadsApiKey
+          : undefined;
 
       const enrichmentConfig: ResearchConfig = {
         ...config,
@@ -371,6 +405,7 @@ export const DecisionMakerFinder: React.FC = () => {
         serperKey: effectiveSerperKey,
         serpApiKey: effectiveSerpApiKey,
         serpapiKey: effectiveSerpApiKey,
+        wizleadsApiKey: effectiveWizLeadsKey,
       };
 
       await decisionMakerService.enrichBatch(
@@ -410,10 +445,12 @@ export const DecisionMakerFinder: React.FC = () => {
         }));
       } else if (err.outOfCredits) {
         // External key ran out of search credits
-        const engineLabel = (err.provider || selectedEngine) === 'serper' ? 'Serper.dev' : 'SerpApi';
+        const failProv = (err.provider || selectedEngine) as 'serpapi' | 'serper' | 'wizleads';
+        const engineLabel =
+          failProv === 'serper' ? 'Serper.dev' : failProv === 'wizleads' ? 'WizLeads' : 'SerpApi';
         setOutOfCredits({
           active: true,
-          provider: (err.provider || selectedEngine) as 'serpapi' | 'serper',
+          provider: failProv === 'wizleads' ? 'wizleads' : failProv === 'serper' ? 'serper' : 'serpapi',
           message: err.message || `${engineLabel} key is out of credits. All fetched decision makers have been preserved.`,
         });
 
@@ -438,17 +475,29 @@ export const DecisionMakerFinder: React.FC = () => {
   };
 
   const handleResumeEnrichment = async (newKey?: string) => {
-    const isSerper = (outOfCredits?.provider || selectedEngine) === 'serper';
+    const prov = outOfCredits?.provider || (selectedEngine === 'waterfall' ? 'wizleads' : selectedEngine);
+    const isSerper = prov === 'serper';
+    const isWizLeads = prov === 'wizleads';
     let cleanKey = newKey?.trim() || '';
 
     if (cleanKey) {
       try {
         await updateKeys(
-          isSerper
+          isWizLeads
+            ? { wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey }
+            : isSerper
             ? { serper_key: cleanKey, serperKey: cleanKey }
             : { serpapi_key: cleanKey, serpapiKey: cleanKey }
         );
-        if (isSerper) {
+        if (isWizLeads) {
+          storageService.saveSettings({ wizleadsApiKey: cleanKey });
+          setConfig((prev) => ({ ...prev, wizleadsApiKey: cleanKey }));
+          setServerConfig((prev) => ({
+            ...prev,
+            hasWizLeadsKey: true,
+            wizleadsKeyPreview: cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4),
+          }));
+        } else if (isSerper) {
           storageService.saveSettings({ serperApiKey: cleanKey });
           setConfig((prev) => ({ ...prev, serperApiKey: cleanKey, serperKey: cleanKey }));
           setServerConfig((prev) => ({
@@ -472,7 +521,9 @@ export const DecisionMakerFinder: React.FC = () => {
             method: 'POST',
             headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(
-              isSerper
+              isWizLeads
+                ? { wizleadsApiKey: cleanKey, wizleadsKey: cleanKey }
+                : isSerper
                 ? { serperKey: cleanKey, serperApiKey: cleanKey }
                 : { serpapiKey: cleanKey, serpApiKey: cleanKey }
             ),
@@ -483,7 +534,9 @@ export const DecisionMakerFinder: React.FC = () => {
       }
     } else {
       const activeSettings = storageService.getSettings();
-      cleanKey = (isSerper ? activeSettings?.serperApiKey : activeSettings?.serpApiKey) || '';
+      cleanKey =
+        (isWizLeads ? activeSettings?.wizleadsApiKey : isSerper ? activeSettings?.serperApiKey : activeSettings?.serpApiKey) ||
+        '';
     }
 
     setOutOfCredits(null);
@@ -538,20 +591,29 @@ export const DecisionMakerFinder: React.FC = () => {
             </div>
             <div>
               <h3 className="text-xs font-bold text-slate-900 tracking-tight">
-                Search Engine Engine: Choose SerpApi or Serper.dev
+                Search Engine: SerpApi, Serper.dev, WizLeads API, or Auto Waterfall
               </h3>
               <p className="text-[11px] text-slate-500">
-                Select which API to use for finding decision makers. Both engines return identical fields: <span className="font-semibold text-slate-700">Decision Maker Name</span>, <span className="font-semibold text-slate-700">Decision Maker Post</span>, and <span className="font-semibold text-slate-700">Decision Maker Linkedin</span>.
+                Select your executive lookup engine or use <span className="font-semibold text-emerald-700">Auto Waterfall</span> to combine SerpApi/Serper with WizLeads Sales Navigator AI search.
               </p>
             </div>
           </div>
           <div className="text-[11px] font-mono text-slate-400 shrink-0">
-            Active: <span className="font-bold text-blue-600">{selectedEngine === 'serper' ? 'Serper.dev' : 'SerpApi'}</span>
+            Active:{' '}
+            <span className="font-bold text-blue-600">
+              {selectedEngine === 'serper'
+                ? 'Serper.dev'
+                : selectedEngine === 'wizleads'
+                ? 'WizLeads API'
+                : selectedEngine === 'waterfall'
+                ? 'Auto Waterfall'
+                : 'SerpApi'}
+            </span>
           </div>
         </div>
 
         {/* Engine Toggle Buttons */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* SerpApi Option */}
           <button
             type="button"
@@ -564,7 +626,7 @@ export const DecisionMakerFinder: React.FC = () => {
           >
             <div className="flex items-center justify-between mb-1.5">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-900">SerpApi (Google Engine)</span>
+                <span className="text-xs font-bold text-slate-900">SerpApi</span>
                 {selectedEngine === 'serpapi' && (
                   <Badge variant="default" className="text-[9px] font-semibold py-0 px-1.5 bg-blue-600 text-white">
                     Selected
@@ -574,17 +636,17 @@ export const DecisionMakerFinder: React.FC = () => {
               {serverConfig.hasSerpApiKey ? (
                 <Badge variant="success" className="text-[10px] font-semibold py-0.5 px-2">
                   <CheckCircle2 className="w-3 h-3 mr-1 inline" />
-                  Connected ({serverConfig.serpApiKeyPreview})
+                  {serverConfig.serpApiKeyPreview}
                 </Badge>
               ) : (
                 <Badge variant="danger" className="text-[10px] font-semibold py-0.5 px-2">
                   <AlertCircle className="w-3 h-3 mr-1 inline" />
-                  Key Missing
+                  Missing
                 </Badge>
               )}
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Hierarchical Boolean queries with executive seniority ranks (Owner, Founder, CEO, MD, VP).
+              Google Boolean queries with seniority rankers (CEO, Founder, Owner).
             </p>
           </button>
 
@@ -600,7 +662,7 @@ export const DecisionMakerFinder: React.FC = () => {
           >
             <div className="flex items-center justify-between mb-1.5">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-900">Serper.dev (Google Serper API)</span>
+                <span className="text-xs font-bold text-slate-900">Serper.dev</span>
                 {selectedEngine === 'serper' && (
                   <Badge variant="default" className="text-[9px] font-semibold py-0 px-1.5 bg-blue-600 text-white">
                     Selected
@@ -610,32 +672,97 @@ export const DecisionMakerFinder: React.FC = () => {
               {serverConfig.hasSerperApiKey ? (
                 <Badge variant="success" className="text-[10px] font-semibold py-0.5 px-2">
                   <CheckCircle2 className="w-3 h-3 mr-1 inline" />
-                  Connected ({serverConfig.serperApiKeyPreview})
+                  {serverConfig.serperApiKeyPreview}
                 </Badge>
               ) : (
                 <Badge variant="danger" className="text-[10px] font-semibold py-0.5 px-2">
                   <AlertCircle className="w-3 h-3 mr-1 inline" />
-                  Key Missing
+                  Missing
                 </Badge>
               )}
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Fast JSON Google search with n8n keyword weighting and company token matching (+20 boost).
+              Fast Google JSON search with executive keyword weighting.
+            </p>
+          </button>
+
+          {/* WizLeads Option */}
+          <button
+            type="button"
+            onClick={() => setSelectedEngine('wizleads')}
+            className={`p-3.5 rounded-xl border text-left transition-all relative ${
+              selectedEngine === 'wizleads'
+                ? 'border-violet-600 bg-violet-50/40 ring-2 ring-violet-600/20 shadow-xs'
+                : 'border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50/50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-900">WizLeads API</span>
+                {selectedEngine === 'wizleads' && (
+                  <Badge variant="default" className="text-[9px] font-semibold py-0 px-1.5 bg-violet-600 text-white">
+                    Selected
+                  </Badge>
+                )}
+              </div>
+              {serverConfig.hasWizLeadsKey ? (
+                <Badge variant="success" className="text-[10px] font-semibold py-0.5 px-2">
+                  <CheckCircle2 className="w-3 h-3 mr-1 inline" />
+                  {serverConfig.wizleadsKeyPreview}
+                </Badge>
+              ) : (
+                <Badge variant="danger" className="text-[10px] font-semibold py-0.5 px-2">
+                  <AlertCircle className="w-3 h-3 mr-1 inline" />
+                  Missing
+                </Badge>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Live LinkedIn Sales Navigator AI search & Company ID decision maker lookup.
+            </p>
+          </button>
+
+          {/* Auto Waterfall Option */}
+          <button
+            type="button"
+            onClick={() => setSelectedEngine('waterfall')}
+            className={`p-3.5 rounded-xl border text-left transition-all relative ${
+              selectedEngine === 'waterfall'
+                ? 'border-emerald-600 bg-emerald-50/40 ring-2 ring-emerald-600/20 shadow-xs'
+                : 'border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50/50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-900">Auto Waterfall</span>
+                {selectedEngine === 'waterfall' && (
+                  <Badge variant="default" className="text-[9px] font-semibold py-0 px-1.5 bg-emerald-600 text-white">
+                    Selected
+                  </Badge>
+                )}
+              </div>
+              <Badge variant="outline" className="text-[10px] font-semibold py-0.5 px-2 bg-emerald-50 text-emerald-700 border-emerald-200">
+                Multi-API
+              </Badge>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Combines Serper/SerpApi & WizLeads with automatic fallback.
             </p>
           </button>
         </div>
 
         {/* If active engine is missing an API key, show an inline key entry */}
         {((selectedEngine === 'serpapi' && !serverConfig.hasSerpApiKey) ||
-          (selectedEngine === 'serper' && !serverConfig.hasSerperApiKey)) && (
+          (selectedEngine === 'serper' && !serverConfig.hasSerperApiKey) ||
+          (selectedEngine === 'wizleads' && !serverConfig.hasWizLeadsKey)) && (
           <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 animate-in fade-in">
             <div className="text-xs text-amber-900 space-y-0.5">
               <div className="font-semibold flex items-center gap-1.5">
                 <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                Missing {selectedEngine === 'serper' ? 'Serper.dev API Key' : 'SerpApi Key'}
+                Missing {selectedEngine === 'wizleads' ? 'WizLeads API Key' : selectedEngine === 'serper' ? 'Serper.dev API Key' : 'SerpApi Key'}
               </div>
               <p className="text-[11px] text-amber-700">
-                Paste your key below to save it to your local environment.
+                Paste your key below to save it to your account.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -643,7 +770,7 @@ export const DecisionMakerFinder: React.FC = () => {
                 type="password"
                 value={inlineKeyInput}
                 onChange={(e) => setInlineKeyInput(e.target.value)}
-                placeholder={selectedEngine === 'serper' ? 'Enter Serper API Key...' : 'Enter SerpApi Key...'}
+                placeholder={selectedEngine === 'wizleads' ? 'Enter WizLeads API Key...' : selectedEngine === 'serper' ? 'Enter Serper API Key...' : 'Enter SerpApi Key...'}
                 className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-amber-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 w-48 sm:w-60"
               />
               <Button
@@ -747,7 +874,7 @@ export const DecisionMakerFinder: React.FC = () => {
       {/* Out of Credits Alert Banner */}
       {outOfCredits?.active && (
         <OutOfCreditsBanner
-          providerName={outOfCredits.provider === 'serper' ? 'Serper.dev' : 'SerpApi'}
+          providerName={outOfCredits.provider === 'wizleads' ? 'WizLeads' : outOfCredits.provider === 'serper' ? 'Serper.dev' : 'SerpApi'}
           message={outOfCredits.message}
           onSaveAndResume={(newKey) => handleResumeEnrichment(newKey)}
           onResume={() => handleResumeEnrichment()}

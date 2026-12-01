@@ -63,6 +63,7 @@ export const Settings: React.FC = () => {
         geminiApiKey: authKeys.gemini_api_key || prev.geminiApiKey,
         leadoceanApiKey: authKeys.leadocean_api_key || prev.leadoceanApiKey,
         leadoceanEndpoint: authKeys.leadocean_endpoint || prev.leadoceanEndpoint,
+        wizleadsApiKey: authKeys.wizleads_api_key || prev.wizleadsApiKey,
         defaultDecisionMakerEngine: authKeys.default_engine || prev.defaultDecisionMakerEngine,
         openAiApiKey: authKeys.openai_api_key || prev.openAiApiKey,
       }));
@@ -80,6 +81,41 @@ export const Settings: React.FC = () => {
     status: 'idle',
     message: '',
   });
+
+  const [wizleadsTestState, setWizleadsTestState] = useState<{
+    status: 'idle' | 'testing' | 'ok' | 'error';
+    message: string;
+  }>({ status: 'idle', message: '' });
+
+  const handleTestWizLeadsKey = async () => {
+    const key = (settings.wizleadsApiKey || '').trim();
+    if (!key) {
+      setWizleadsTestState({ status: 'error', message: 'Enter your WizLeads API key first.' });
+      return;
+    }
+    setWizleadsTestState({ status: 'testing', message: 'Testing WizLeads API key...' });
+    try {
+      const apiBase = getApiBaseUrl();
+      const res = await fetch(`${apiBase}/api/wizleads/config`, {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ apiKey: key }),
+      });
+      const data = await res.json();
+      if (data.status === 'ok' && data.aiSearchUsage) {
+        setWizleadsTestState({
+          status: 'ok',
+          message: `Connected! Free daily AI searches remaining: ${data.aiSearchUsage.left}/${data.aiSearchUsage.limit}`,
+        });
+      } else if (data.validationError) {
+        setWizleadsTestState({ status: 'error', message: data.validationError });
+      } else {
+        setWizleadsTestState({ status: 'ok', message: 'Key saved to your account.' });
+      }
+    } catch (e: any) {
+      setWizleadsTestState({ status: 'error', message: e.message || 'Verification failed.' });
+    }
+  };
 
   // User management is available to all admin accounts (including Puja and any admin added)
   const isAdmin = !!(
@@ -243,6 +279,11 @@ export const Settings: React.FC = () => {
     if (updated.leadoceanEndpoint !== undefined) {
       backendKeys.leadoceanEndpoint = updated.leadoceanEndpoint;
       backendKeys.leadocean_endpoint = updated.leadoceanEndpoint;
+    }
+    if (updated.wizleadsApiKey !== undefined) {
+      backendKeys.wizleadsApiKey = updated.wizleadsApiKey;
+      backendKeys.wizleads_api_key = updated.wizleadsApiKey;
+      backendKeys.wizleadsKey = updated.wizleadsApiKey;
     }
     if (updated.defaultDecisionMakerEngine !== undefined) {
       backendKeys.defaultEngine = updated.defaultDecisionMakerEngine;
@@ -585,7 +626,7 @@ export const Settings: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-800">
               Default Decision Maker Engine
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <button
                 type="button"
                 onClick={() => handleUpdate({ defaultDecisionMakerEngine: 'serpapi' })}
@@ -596,13 +637,13 @@ export const Settings: React.FC = () => {
                 }`}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-bold text-slate-900">SerpApi (Google Engine)</span>
+                  <span className="text-xs font-bold text-slate-900">SerpApi</span>
                   {(settings.defaultDecisionMakerEngine || 'serpapi') === 'serpapi' && (
                     <span className="w-2 h-2 rounded-full bg-blue-600" />
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Precision Google dorking queries with hierarchical seniority ranking (Owner, Founder, CEO, MD, VP).
+                  Google search dorking with hierarchical seniority ranking.
                 </p>
               </button>
 
@@ -616,13 +657,53 @@ export const Settings: React.FC = () => {
                 }`}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-bold text-slate-900">Serper.dev (Google Serper API)</span>
+                  <span className="text-xs font-bold text-slate-900">Serper.dev</span>
                   {settings.defaultDecisionMakerEngine === 'serper' && (
                     <span className="w-2 h-2 rounded-full bg-blue-600" />
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Fast JSON-based Google search with n8n keyword weighting and company token matching (+20 boost).
+                  Fast JSON Google search with company token weighting.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleUpdate({ defaultDecisionMakerEngine: 'wizleads' })}
+                className={`p-3 rounded-xl border text-left transition-all ${
+                  settings.defaultDecisionMakerEngine === 'wizleads'
+                    ? 'border-violet-500 bg-violet-50/60 ring-2 ring-violet-500/20'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-bold text-slate-900">WizLeads API</span>
+                  {settings.defaultDecisionMakerEngine === 'wizleads' && (
+                    <span className="w-2 h-2 rounded-full bg-violet-600" />
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Live Sales Navigator AI search & profile/company scraping.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleUpdate({ defaultDecisionMakerEngine: 'waterfall' })}
+                className={`p-3 rounded-xl border text-left transition-all ${
+                  settings.defaultDecisionMakerEngine === 'waterfall'
+                    ? 'border-emerald-500 bg-emerald-50/60 ring-2 ring-emerald-500/20'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-bold text-slate-900">Auto Waterfall</span>
+                  {settings.defaultDecisionMakerEngine === 'waterfall' && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Combines Serper / SerpApi with WizLeads fallback automatically.
                 </p>
               </button>
             </div>
@@ -703,6 +784,82 @@ export const Settings: React.FC = () => {
               <p className="text-[11px] text-slate-500">
                 Stored in <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">.env</code> as <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">SERPER_API_KEY</code>.
               </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* WizLeads All-in-One B2B Scraping & Enrichment API */}
+      <Card>
+        <CardHeader className="p-5 border-b border-slate-100">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <Key className="w-4 h-4 text-violet-600" />
+              <CardTitle className="text-base">WizLeads Platform API (Profile Search, Company Search, LinkedIn, Email & Phone)</CardTitle>
+            </div>
+            <Badge variant="default" className="text-[10px] font-semibold bg-violet-100 text-violet-700 border-violet-200">
+              Unified Multi-Module Engine
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            Integrates WizLeads across Email & Phone Finder (with LeadOcean waterfall), Decision Maker & LinkedIn Finder (with SerpApi/Serper), Keyword Scraper (Profiles & Companies), and Company Website Finder.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-semibold text-slate-800">
+                  WizLeads API Key (<code className="font-mono text-[10px]">x-api-key</code>)
+                </label>
+                <a
+                  href="https://app.wizleads.io/api"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] text-violet-600 hover:underline flex items-center gap-1 font-medium"
+                >
+                  Get WizLeads key <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <input
+                type="password"
+                value={settings.wizleadsApiKey || ''}
+                onChange={(e) => {
+                  const key = e.target.value.trim();
+                  handleUpdate({ wizleadsApiKey: key });
+                }}
+                placeholder="wl_..."
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 bg-white"
+              />
+              <p className="text-[11px] text-slate-500">
+                Saved privately per user and synced to <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">WIZLEADS_API_KEY</code>.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 pb-5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleTestWizLeadsKey}
+                disabled={wizleadsTestState.status === 'testing'}
+              >
+                {wizleadsTestState.status === 'testing' ? 'Testing...' : 'Verify WizLeads Connection'}
+              </Button>
+              {wizleadsTestState.message && (
+                <span
+                  className={`text-xs font-medium ${
+                    wizleadsTestState.status === 'ok'
+                      ? 'text-emerald-700'
+                      : wizleadsTestState.status === 'error'
+                      ? 'text-rose-600'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {wizleadsTestState.message}
+                </span>
+              )}
             </div>
           </div>
         </CardContent>
@@ -1039,6 +1196,9 @@ export const Settings: React.FC = () => {
                             </span>
                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${u.has_leadocean_key ? 'bg-teal-50 text-teal-700 border border-teal-200' : 'bg-slate-100 text-slate-400'}`}>
                               LeadOcean: {u.has_leadocean_key ? '✓' : '—'}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${u.has_wizleads_key ? 'bg-violet-50 text-violet-700 border border-violet-200' : 'bg-slate-100 text-slate-400'}`}>
+                              WizLeads: {u.has_wizleads_key ? '✓' : '—'}
                             </span>
                           </div>
                         </td>

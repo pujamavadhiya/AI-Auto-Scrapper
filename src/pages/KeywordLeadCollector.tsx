@@ -55,6 +55,9 @@ export interface ScrapedProfile {
   Title?: string;
   'Profile URL'?: string;
   Location?: string;
+  Email?: string;
+  Phone?: string;
+  Description?: string;
   'Contact type'?: string;
   'Gemini Verified'?: string;
 }
@@ -115,6 +118,13 @@ export const KeywordLeadCollector: React.FC = () => {
   const [enrichCompany, setEnrichCompany] = useState(true);
   const [verifyWithGemini, setVerifyWithGemini] = useState(true);
   const [isVerifyingGemini, setIsVerifyingGemini] = useState(false);
+
+  // WizLeads / Search Mode & Engine Configuration
+  const [searchType, setSearchType] = useState<'profiles' | 'companies'>('profiles');
+  const [collectorEngine, setCollectorEngine] = useState<'auto' | 'wizleads' | 'serp'>('auto');
+  const [salesnavUrl, setSalesnavUrl] = useState('');
+  const [enrichEmails, setEnrichEmails] = useState(false);
+  const [enrichPhones, setEnrichPhones] = useState(false);
 
   // Natural Language Idea State
   const [ideaText, setIdeaText] = useState('');
@@ -278,8 +288,8 @@ export const KeywordLeadCollector: React.FC = () => {
     const activeTitles = overrides?.titles ?? titles;
     const activeCompanySize = overrides?.companySize ?? companySize;
 
-    if (activeKeywords.length === 0) {
-      alert('Please enter at least one keyword.');
+    if (activeKeywords.length === 0 && !salesnavUrl.trim()) {
+      alert('Please enter at least one keyword or a Sales Navigator Search URL.');
       return;
     }
 
@@ -305,6 +315,7 @@ export const KeywordLeadCollector: React.FC = () => {
     const effectiveGeminiKey = (authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
     const effectiveSerpapiKey = (authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
     const effectiveSerperKey = (authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
+    const effectiveWizleadsKey = (authKeys?.wizleads_api_key || activeSettings?.wizleadsApiKey || '').trim();
 
     try {
       const res = await fetch(`${apiBase}/api/collector/start`, {
@@ -320,9 +331,15 @@ export const KeywordLeadCollector: React.FC = () => {
           companySize: activeCompanySize,
           enrichCompany,
           verifyWithGemini,
+          searchType,
+          engine: collectorEngine,
+          salesnavUrl: salesnavUrl.trim() || undefined,
+          enrichEmails,
+          enrichPhones,
           geminiApiKey: effectiveGeminiKey,
           serpapiKey: effectiveSerpapiKey,
           serperKey: effectiveSerperKey,
+          wizleadsApiKey: effectiveWizleadsKey,
         }),
       });
 
@@ -700,10 +717,10 @@ export const KeywordLeadCollector: React.FC = () => {
               <Sparkles className="w-5 h-5 animate-pulse" />
             </span>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Keyword Lead Collector
+              Keyword Lead & Company Collector
             </h1>
             <Badge variant="success" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs">
-              No SerpAPI Required (100% Free)
+              WizLeads + SerpApi/Serper + Free Web
             </Badge>
 
             {backendOnline === true ? (
@@ -898,8 +915,89 @@ export const KeywordLeadCollector: React.FC = () => {
           <Card className="p-5 border-slate-200/80 shadow-xs">
             <h2 className="text-base font-semibold text-slate-900 mb-4 flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-600" />
-              Target Parameters & Filters
+              Target Parameters, Search Mode & Scraping Engine
             </h2>
+
+            {/* Search Type & Scraping Engine Selector (Profile vs Company Search + WizLeads / SerpApi / Web) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+                  Search Type
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSearchType('profiles')}
+                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
+                      searchType === 'profiles'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Profile Search
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchType('companies')}
+                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
+                      searchType === 'companies'
+                        ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    Company Search
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+                  Scraping Engine
+                </label>
+                <Select
+                  value={collectorEngine}
+                  onChange={(e) => setCollectorEngine(e.target.value as any)}
+                >
+                  <option value="auto">Auto (WizLeads + SerpApi/Serper + Web)</option>
+                  <option value="wizleads">WizLeads API Only (Live Sales Navigator)</option>
+                  <option value="serp">SerpApi / Serper + Free Web Only</option>
+                </Select>
+              </div>
+
+              <div className="md:col-span-2 space-y-2 pt-1">
+                <input
+                  type="text"
+                  value={salesnavUrl}
+                  onChange={(e) => setSalesnavUrl(e.target.value)}
+                  placeholder="Optional: Paste LinkedIn Sales Navigator search URL to scrape directly via WizLeads..."
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-violet-500 font-mono"
+                />
+                {searchType === 'profiles' && (collectorEngine === 'wizleads' || collectorEngine === 'auto') && (
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-700">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enrichEmails}
+                        onChange={(e) => setEnrichEmails(e.target.checked)}
+                        className="w-3.5 h-3.5 text-violet-600 rounded border-slate-300"
+                      />
+                      <span>Enrich Work Emails via WizLeads</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enrichPhones}
+                        onChange={(e) => setEnrichPhones(e.target.checked)}
+                        className="w-3.5 h-3.5 text-violet-600 rounded border-slate-300"
+                      />
+                      <span>Enrich Mobile Numbers via WizLeads</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            </div>
 
             {/* Keywords Section */}
             <div className="space-y-3 mb-5">
@@ -1287,13 +1385,13 @@ export const KeywordLeadCollector: React.FC = () => {
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <th className="py-3 px-4">#</th>
-                <th className="py-3 px-4">Full Name</th>
-                <th className="py-3 px-4">Title / Role</th>
-                <th className="py-3 px-4">Company Name</th>
+                <th className="py-3 px-4">{searchType === 'companies' ? 'Company Name' : 'Full Name'}</th>
+                <th className="py-3 px-4">{searchType === 'companies' ? 'Website' : 'Title / Role'}</th>
+                <th className="py-3 px-4">{searchType === 'companies' ? 'Details' : 'Company Name'}</th>
                 <th className="py-3 px-4">Location</th>
-                <th className="py-3 px-4">Industry (Verified)</th>
-                <th className="py-3 px-4">Company Size</th>
-                <th className="py-3 px-4 text-right">LinkedIn Profile</th>
+                <th className="py-3 px-4">Industry</th>
+                <th className="py-3 px-4">Contact / Size</th>
+                <th className="py-3 px-4 text-right">LinkedIn URL</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1331,11 +1429,17 @@ export const KeywordLeadCollector: React.FC = () => {
                       </div>
                       <div className="text-[11px] text-slate-400">{r['DM confidence'] || r['Contact type'] || 'Verified'}</div>
                     </td>
-                    <td className="py-3 px-4 text-slate-700 font-medium max-w-[200px] truncate" title={r['Decision maker title'] || r.Title}>
-                      {r['Decision maker title'] || r.Title || '—'}
+                    <td className="py-3 px-4 text-slate-700 font-medium max-w-[200px] truncate" title={searchType === 'companies' ? r['Company website'] : (r['Decision maker title'] || r.Title)}>
+                      {searchType === 'companies'
+                        ? (r['Company website'] ? (
+                            <a href={r['Company website']} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
+                              {r['Company website']}
+                            </a>
+                          ) : '—')
+                        : (r['Decision maker title'] || r.Title || '—')}
                     </td>
-                    <td className="py-3 px-4 text-slate-900 font-semibold max-w-[180px] truncate" title={r['Company name']}>
-                      {r['Company name'] || '—'}
+                    <td className="py-3 px-4 text-slate-900 font-semibold max-w-[180px] truncate" title={searchType === 'companies' ? r['Description'] : r['Company name']}>
+                      {searchType === 'companies' ? (r['Description'] || r['Company size'] || '—') : (r['Company name'] || '—')}
                     </td>
                     <td className="py-3 px-4 text-slate-600 text-[11px] max-w-[150px] truncate" title={r['Headquarters'] || r.Location}>
                       {r['Headquarters'] || r.Location || '—'}
@@ -1350,7 +1454,11 @@ export const KeywordLeadCollector: React.FC = () => {
                       )}
                     </td>
                     <td className="py-3 px-4 text-slate-600 text-[11px]">
-                      {r['Company size'] || '—'}
+                      <div className="space-y-0.5">
+                        {r['Email'] && <div className="text-emerald-700 font-mono">{r['Email']}</div>}
+                        {r['Phone'] && <div className="text-blue-700 font-mono">{r['Phone']}</div>}
+                        {!r['Email'] && !r['Phone'] && <span>{r['Company size'] || '—'}</span>}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-right">
                       <a

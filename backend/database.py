@@ -225,6 +225,7 @@ def init_db():
                 gemini_api_key TEXT DEFAULT '',
                 leadocean_api_key TEXT DEFAULT '',
                 leadocean_endpoint TEXT DEFAULT '',
+                wizleads_api_key TEXT DEFAULT '',
                 apify_token TEXT DEFAULT '',
                 openai_api_key TEXT DEFAULT '',
                 default_engine TEXT DEFAULT 'serpapi',
@@ -232,6 +233,14 @@ def init_db():
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
         """)
+
+        # Safe column migration for existing databases
+        try:
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(user_keys)").fetchall()]
+            if "wizleads_api_key" not in cols:
+                conn.execute("ALTER TABLE user_keys ADD COLUMN wizleads_api_key TEXT DEFAULT '';")
+        except Exception:
+            pass
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
@@ -326,8 +335,8 @@ def init_db():
                 )
                 cur.execute(
                     """
-                    INSERT INTO user_keys (user_id, serpapi_key, serper_key, gemini_api_key, leadocean_api_key, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO user_keys (user_id, serpapi_key, serper_key, gemini_api_key, leadocean_api_key, wizleads_api_key, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id,
@@ -335,6 +344,7 @@ def init_db():
                         os.environ.get("SERPER_API_KEY", ""),
                         os.environ.get("GEMINI_API_KEY", ""),
                         os.environ.get("LEADOCEAN_API_KEY", ""),
+                        os.environ.get("WIZLEADS_API_KEY", ""),
                         now_iso,
                     ),
                 )
@@ -351,6 +361,7 @@ def init_db():
                     ("serper_key", os.environ.get("SERPER_API_KEY", "").strip()),
                     ("gemini_api_key", os.environ.get("GEMINI_API_KEY", "").strip()),
                     ("leadocean_api_key", os.environ.get("LEADOCEAN_API_KEY", "").strip()),
+                    ("wizleads_api_key", os.environ.get("WIZLEADS_API_KEY", "").strip()),
                 ]
                 for col, val in env_defaults:
                     if val:
@@ -626,7 +637,7 @@ def get_user_keys(user_id: str) -> Dict[str, Any]:
         row = conn.execute(
             """
             SELECT serpapi_key, serper_key, gemini_api_key, leadocean_api_key,
-                   leadocean_endpoint, apify_token, openai_api_key, default_engine, updated_at
+                   leadocean_endpoint, wizleads_api_key, apify_token, openai_api_key, default_engine, updated_at
             FROM user_keys
             WHERE user_id = ?
             """,
@@ -644,6 +655,7 @@ def get_user_keys(user_id: str) -> Dict[str, Any]:
                 "gemini_api_key": "",
                 "leadocean_api_key": "",
                 "leadocean_endpoint": "",
+                "wizleads_api_key": "",
                 "apify_token": "",
                 "openai_api_key": "",
                 "default_engine": "serpapi",
@@ -657,13 +669,14 @@ def update_user_keys(user_id: str, keys_dict: Dict[str, Any]) -> Dict[str, Any]:
     """Updates API keys for a specific user without affecting any other user."""
     allowed_fields = {
         "serpapi_key", "serper_key", "gemini_api_key",
-        "leadocean_api_key", "leadocean_endpoint",
+        "leadocean_api_key", "leadocean_endpoint", "wizleads_api_key",
         "apify_token", "openai_api_key", "default_engine"
     }
 
     # Normalize aliases from camelCase or snake_case
     alias_map = {
         "serpapiKey": "serpapi_key",
+        "serpApiKey": "serpapi_key",
         "serperKey": "serper_key",
         "serperApiKey": "serper_key",
         "geminiApiKey": "gemini_api_key",
@@ -671,6 +684,8 @@ def update_user_keys(user_id: str, keys_dict: Dict[str, Any]) -> Dict[str, Any]:
         "apiKey": "leadocean_api_key",
         "leadoceanEndpoint": "leadocean_endpoint",
         "url": "leadocean_endpoint",
+        "wizleadsApiKey": "wizleads_api_key",
+        "wizleadsKey": "wizleads_api_key",
         "apifyToken": "apify_token",
         "openaiApiKey": "openai_api_key",
         "defaultEngine": "default_engine",
@@ -716,7 +731,7 @@ def list_users() -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
         rows = conn.execute("""
             SELECT u.id, u.email, u.name, u.role, u.created_at,
-                   k.serpapi_key, k.serper_key, k.gemini_api_key, k.leadocean_api_key
+                   k.serpapi_key, k.serper_key, k.gemini_api_key, k.leadocean_api_key, k.wizleads_api_key
             FROM users u
             LEFT JOIN user_keys k ON u.id = k.user_id
             ORDER BY u.created_at DESC
@@ -734,6 +749,7 @@ def list_users() -> List[Dict[str, Any]]:
                 "has_serper_key": bool(r["serper_key"]),
                 "has_gemini_key": bool(r["gemini_api_key"]),
                 "has_leadocean_key": bool(r["leadocean_api_key"]),
+                "has_wizleads_key": bool(r["wizleads_api_key"]),
             })
         return results
 

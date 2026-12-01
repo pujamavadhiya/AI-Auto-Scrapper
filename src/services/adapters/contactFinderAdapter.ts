@@ -6,14 +6,14 @@ import { storageService } from '../storageService';
 export class ContactFinderAdapter implements IResearchAdapter {
   readonly metadata: ModuleMetadata = {
     id: 'contact-finder',
-    name: 'Decision Maker Email & Phone Finder (LeadOcean)',
+    name: 'Decision Maker Email & Phone Finder (WizLeads + LeadOcean)',
     description:
-      'Extracts verified direct email addresses and phone numbers for decision makers using the LeadOcean API.',
-    badge: 'LeadOcean API',
+      'Extracts verified work/personal emails and direct mobile numbers using WizLeads API & LeadOcean API waterfall.',
+    badge: 'WizLeads + LeadOcean',
     category: 'Direct Outreach',
     inputRequirements: ['Company Name / Domain', 'Decision Maker Name', 'Decision Maker LinkedIn URL'],
-    outputFields: ['Email', 'Phone', 'Enrich Status', 'Deliverability Status', 'Confidence Score'],
-    integrationNote: 'Connects to your LeadOcean API configured via leadocean_config.json or LEADOCEAN_API_KEY in .env.',
+    outputFields: ['Email', 'Phone', 'Enrich Status', 'Enrich Source', 'Confidence Score'],
+    integrationNote: 'Waterfall tries WizLeads API (SMTP-verified work email + mobile phone) first, then LeadOcean API for missing records.',
   };
 
   async enrichSingle(record: EnrichmentRecord, config?: ResearchConfig): Promise<EnrichmentRecord> {
@@ -24,6 +24,12 @@ export class ContactFinderAdapter implements IResearchAdapter {
       storageService.getSettings()?.leadoceanApiKey ||
       ''
     ).trim();
+    const effectiveWlKey = (
+      config?.wizleadsApiKey ||
+      storageService.getSettings()?.wizleadsApiKey ||
+      ''
+    ).trim();
+    const provider = config?.contactProvider || storageService.getSettings()?.defaultContactProvider || 'waterfall';
 
     const payloadRecord = {
       ...record,
@@ -39,7 +45,9 @@ export class ContactFinderAdapter implements IResearchAdapter {
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           records: [payloadRecord],
+          provider,
           apiKey: effectiveKey || undefined,
+          wizleadsApiKey: effectiveWlKey || undefined,
           delay: 0,
           overwrite: true,
         }),
@@ -107,6 +115,13 @@ export class ContactFinderAdapter implements IResearchAdapter {
       storageService.getSettings()?.leadoceanApiKey ||
       ''
     ).trim();
+    const effectiveWlKey = (
+      config.wizleadsApiKey ||
+      storageService.getSettings()?.wizleadsApiKey ||
+      ''
+    ).trim();
+    const provider = config.contactProvider || storageService.getSettings()?.defaultContactProvider || 'waterfall';
+    const providerLabel = provider === 'wizleads' ? 'WizLeads' : provider === 'leadocean' ? 'LeadOcean' : 'WizLeads + LeadOcean';
 
     // Process 1 lead at a time for true real-time streaming updates into the UI
     const chunkSize = 1;
@@ -135,7 +150,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
         totalCount,
         percentage: Math.round((i / totalCount) * 100),
         status: 'running',
-        stageMessage: `Querying LeadOcean API for ${currentItemName}...`,
+        stageMessage: `Querying ${providerLabel} API for ${currentItemName}...`,
         currentItemName,
         leadsFound: enrichedList.filter((r) => r.enrichmentStatus === 'enriched' || r.email || r.phone).length,
         leadsProcessed: i,
@@ -193,7 +208,9 @@ export class ContactFinderAdapter implements IResearchAdapter {
           }),
           body: JSON.stringify({
             records: payloadRecords,
+            provider,
             apiKey: effectiveKey || undefined,
+            wizleadsApiKey: effectiveWlKey || undefined,
             delay: 0.2,
             overwrite: true,
           }),
@@ -269,6 +286,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
           const creditErr: any = new Error(data.message || 'Key is out of credits');
           creditErr.outOfCredits = isOutOfCredits;
           creditErr.isIpBlocked = isAuthBlocked;
+          creditErr.provider = data.provider || provider;
           creditErr.partialResults = enrichedList;
           throw creditErr;
         }
