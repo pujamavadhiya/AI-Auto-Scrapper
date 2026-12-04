@@ -8,7 +8,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.8
       - key: INITIAL_USERS
-        value: ketan@gmail.com:Ketan@1234:Ketan:user,deep@gmail.com:Deep@1234:Deep:user
+        value: ketan@gmail.com:Ketan@1234:Ketan:user,deep@gmail.com:Deep@1234:Deep:user,wainainalinahm@gmail.com:Linah@1234:Linah:user
       - key: SERPAPI_KEY
         sync: false
       - key: SERPER_API_KEY
@@ -17,3 +17,4 @@ services:
         sync: false
       - key: LEADOCEAN_API_KEY
         sync: false
+  

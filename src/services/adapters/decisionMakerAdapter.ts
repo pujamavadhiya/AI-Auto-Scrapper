@@ -160,7 +160,7 @@ export class DecisionMakerAdapter implements IResearchAdapter {
           ) {
             const creditErr: any = new Error(errMsg);
             creditErr.outOfCredits = true;
-            creditErr.provider = engine;
+            creditErr.provider = errData.provider || engine;
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }
@@ -188,7 +188,7 @@ export class DecisionMakerAdapter implements IResearchAdapter {
 
           const creditErr: any = new Error(data.message || `${engineLabel} key is out of credits`);
           creditErr.outOfCredits = true;
-          creditErr.provider = engine;
+          creditErr.provider = data.provider || engine;
           creditErr.partialResults = enrichedList;
           throw creditErr;
         }

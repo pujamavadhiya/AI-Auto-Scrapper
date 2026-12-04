@@ -671,7 +671,9 @@ export const ContactFinder: React.FC = () => {
     setOutOfCredits(null);
 
     const remaining = records.filter(
-      (r) => !r.email && !r.phone && r.enrichmentStatus !== 'enriched'
+      (r) =>
+        r.enrichmentStatus === 'out_of_credits' ||
+        (!r.email && !r.phone && r.enrichmentStatus !== 'enriched')
     );
 
     if (remaining.length === 0) {

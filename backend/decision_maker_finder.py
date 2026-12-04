@@ -336,13 +336,13 @@ def serper_search(query: str, api_key: str, num: int = 10, retries: int = 2) -> 
                 _SERPER_CACHE[cache_key] = results
                 return results
             low_text = r.text.lower()
-            if (r.status_code == 400 and ("credit" in low_text or "not enough" in low_text)) or r.status_code == 402:
+            if (r.status_code == 400 and any(k in low_text for k in ("credit", "not enough", "exceed", "limit", "exhaust", "balance", "plan"))) or r.status_code == 402:
                 logger.error("Serper: out of credits.")
                 raise CreditLimitError("serper", f"Serper.dev is out of credits (HTTP {r.status_code}): {r.text[:120]}")
             if r.status_code in (401, 403) or "unauthorized" in low_text or "invalid api key" in low_text or "not valid" in low_text:
                 logger.error(f"Serper auth error (HTTP {r.status_code}). Check SERPER_API_KEY.")
                 raise CreditLimitError("serper", f"Serper auth error (HTTP {r.status_code}): {r.text[:120]}")
-            if r.status_code == 429 or any(k in low_text for k in ("credit", "quota", "rate limit")):
+            if r.status_code == 429 or any(k in low_text for k in ("credit", "quota", "rate limit", "exceed", "exhaust")):
                 logger.error(f"Serper quota/credit error (HTTP {r.status_code}): {r.text[:120]}")
                 raise CreditLimitError("serper", f"Serper.dev credit or rate limit exceeded (HTTP {r.status_code}): {r.text[:120]}")
             logger.warning(f"    Serper HTTP {r.status_code} (attempt {attempt + 1})")

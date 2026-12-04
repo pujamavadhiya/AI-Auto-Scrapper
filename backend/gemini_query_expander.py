@@ -275,6 +275,14 @@ Respond with ONLY the JSON object.
 # ---------------------------------------------------------------------------
 # Google Search API engines (Serper.dev and SerpApi)
 # ---------------------------------------------------------------------------
+class CollectorCreditError(RuntimeError):
+    """Raised when Serper or SerpApi runs out of credits or returns an auth error."""
+    def __init__(self, provider: str, message: str):
+        super().__init__(message)
+        self.provider = provider
+        self.message = message
+
+
 def search_serper(query: str, page: int = 1, api_key: Optional[str] = None) -> Optional[List[Dict[str, str]]]:
     """Execute search query using Google Serper.dev API."""
     key = (api_key or os.environ.get("SERPER_API_KEY", "")).strip()
@@ -300,8 +308,16 @@ def search_serper(query: str, page: int = 1, api_key: Optional[str] = None) -> O
                         "snippet": item.get("snippet", ""),
                     })
             return out
-        else:
-            logger.warning(f"Serper API HTTP {r.status_code}: {r.text[:80]}")
+        low_text = r.text.lower()
+        if (
+            r.status_code in (401, 402, 403, 429)
+            or (r.status_code == 400 and any(w in low_text for w in ("credit", "not enough", "exceed", "limit", "exhaust")))
+            or any(w in low_text for w in ("unauthorized", "invalid api key", "not valid", "credit", "quota"))
+        ):
+            raise CollectorCreditError("serper", f"Serper.dev credit/auth error (HTTP {r.status_code}): {r.text[:150]}")
+        logger.warning(f"Serper API HTTP {r.status_code}: {r.text[:80]}")
+    except CollectorCreditError:
+        raise
     except Exception as e:
         logger.warning(f"Serper search error: {e}")
 
@@ -328,6 +344,11 @@ def search_serpapi(query: str, page: int = 1, api_key: Optional[str] = None) -> 
         r = requests.get(url, params=params, timeout=8)
         if r.status_code == 200:
             data = r.json()
+            if data.get("error"):
+                err_str = str(data["error"])
+                low_err = err_str.lower()
+                if any(w in low_err for w in ("out of searches", "run out", "invalid api key", "unauthorized", "credit", "quota", "plan", "limit", "exhaust")):
+                    raise CollectorCreditError("serpapi", f"SerpApi credit/auth error: {err_str}")
             organic = data.get("organic_results", [])
             out = []
             for item in organic:
@@ -339,8 +360,15 @@ def search_serpapi(query: str, page: int = 1, api_key: Optional[str] = None) -> 
                         "snippet": item.get("snippet", ""),
                     })
             return out
-        else:
-            logger.warning(f"SerpApi HTTP {r.status_code}: {r.text[:80]}")
+        low_text = r.text.lower()
+        if (
+            r.status_code in (401, 402, 403, 429)
+            or any(w in low_text for w in ("out of searches", "run out", "invalid api key", "unauthorized", "credit", "quota", "plan"))
+        ):
+            raise CollectorCreditError("serpapi", f"SerpApi credit/auth error (HTTP {r.status_code}): {r.text[:150]}")
+        logger.warning(f"SerpApi HTTP {r.status_code}: {r.text[:80]}")
+    except CollectorCreditError:
+        raise
     except Exception as e:
         logger.warning(f"SerpApi search error: {e}")
 

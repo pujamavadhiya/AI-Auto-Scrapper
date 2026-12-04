@@ -230,6 +230,13 @@ export class ContactFinderAdapter implements IResearchAdapter {
           ) {
             const creditErr: any = new Error(errMsg || 'Key is invalid or out of credits');
             creditErr.outOfCredits = true;
+            creditErr.provider =
+              errData.provider ||
+              (errMsg.toLowerCase().includes('wizleads')
+                ? 'wizleads'
+                : provider === 'wizleads'
+                ? 'wizleads'
+                : 'leadocean');
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }
@@ -292,7 +299,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
         }
       } catch (err: any) {
         if (err.name === 'AbortError') throw err;
-        if (err.outOfCredits) throw err;
+        if (err.outOfCredits || err.isIpBlocked) throw err;
 
         console.error('LeadOcean chunk error:', err);
         // Fallback gracefully for chunk records

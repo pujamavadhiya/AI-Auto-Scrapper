@@ -46,6 +46,7 @@ try:
         verify_company_industry_smart,
         search_serper,
         search_serpapi,
+        CollectorCreditError,
     )
 except ImportError:
     from gemini_query_expander import (
@@ -53,6 +54,7 @@ except ImportError:
         verify_company_industry_smart,
         search_serper,
         search_serpapi,
+        CollectorCreditError,
     )
 
 logger = logging.getLogger("linkedin_collector")
@@ -867,11 +869,15 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
         if serper_k:
             try:
                 res = search_serper(q, page=1, api_key=serper_k)
+            except CollectorCreditError:
+                raise
             except Exception:
                 res = None
         elif serp_k:
             try:
                 res = search_serpapi(q, page=1, api_key=serp_k)
+            except CollectorCreditError:
+                raise
             except Exception:
                 res = None
         if not res:
@@ -1117,6 +1123,8 @@ class KeywordLinkedInCollector:
                         good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
                         if good:
                             return good
+                except CollectorCreditError:
+                    raise
                 except Exception as e:
                     logger.warning(f"Serper error in collector: {e}")
             elif serp_k:
@@ -1127,6 +1135,8 @@ class KeywordLinkedInCollector:
                         good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
                         if good:
                             return good
+                except CollectorCreditError:
+                    raise
                 except Exception as e:
                     logger.warning(f"SerpApi error in collector: {e}")
 

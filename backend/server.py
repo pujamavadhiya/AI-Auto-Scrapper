@@ -50,7 +50,7 @@ from linkedin_finder import (
     RowResult,
     FatalSerpError,
 )
-from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_linkedin_url
+from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_linkedin_url, CollectorCreditError
 from social_media_scraper import SocialMediaScraper
 from decision_maker_finder import DecisionMakerFinder, CreditLimitError
 from leadocean_enricher import LeadOceanEnricher, load_config as load_leadocean_config
@@ -1604,6 +1604,7 @@ def _run_collector_thread(
 
         rows: List[Dict[str, Any]] = []
         used_wizleads = False
+        wl_credit_err: Optional[WizLeadsCreditError] = None
 
         # Use WizLeads when explicitly selected, when SalesNav URL is provided, when Company Search is requested with WizLeads key, or in auto waterfall if WizLeads key is available
         if (eng == "wizleads" or salesnav_url or (eng == "auto" and wl_key)) and wl_key:
@@ -1619,8 +1620,10 @@ def _run_collector_thread(
                 )
                 used_wizleads = True
             except WizLeadsCreditError as wce:
+                wl_credit_err = wce
                 if eng == "wizleads":
                     task["status"] = "out_of_credits"
+                    task["provider"] = "wizleads"
                     task["error"] = wce.message
                     task["progressMessage"] = f"Paused: WizLeads key issue / out of credits: {wce.message}"
                     return
@@ -1632,6 +1635,12 @@ def _run_collector_thread(
                 loc_str = ", ".join([p for p in [cfg.city, cfg.state, cfg.country] if p])
                 serp_key = (cfg.serpapi_key or "").strip()
                 serper_k = (cfg.serper_key or "").strip()
+                if wl_credit_err and not serp_key and not serper_k:
+                    task["status"] = "out_of_credits"
+                    task["provider"] = "wizleads"
+                    task["error"] = wl_credit_err.message
+                    task["progressMessage"] = f"Paused: WizLeads key is out of credits: {wl_credit_err.message}"
+                    return
                 comp_rows: List[Dict[str, Any]] = []
                 for kw in cfg.keywords:
                     if len(comp_rows) >= cfg.target_count or stop_evt.is_set():
@@ -1674,6 +1683,13 @@ def _run_collector_thread(
                     task["collector"] = collector
                 web_rows = collector.run()
                 rows = (rows + web_rows)[:cfg.target_count]
+
+        if wl_credit_err and not rows:
+            task["status"] = "out_of_credits"
+            task["provider"] = "wizleads"
+            task["error"] = wl_credit_err.message
+            task["progressMessage"] = f"Paused: WizLeads key is out of credits: {wl_credit_err.message}"
+            return
 
         # STRICTLY enforce exact target count: NEVER more, NEVER less!
         rows = rows[:cfg.target_count]
@@ -1752,6 +1768,13 @@ def _run_collector_thread(
         except Exception as db_err:
             logger.warning(f"Error persisting final search history: {db_err}")
 
+    except (CreditLimitError, CollectorCreditError, WizLeadsCreditError) as ce:
+        prov = getattr(ce, "provider", None) or ("wizleads" if isinstance(ce, WizLeadsCreditError) else "serpapi")
+        err_msg = getattr(ce, "message", None) or str(ce)
+        task["status"] = "out_of_credits"
+        task["provider"] = prov
+        task["error"] = err_msg
+        task["progressMessage"] = f"Paused: {prov} key is out of credits ({err_msg})"
     except Exception as e:
         traceback.print_exc()
         task["status"] = "error"
@@ -1860,6 +1883,7 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
         "fileName": None,
         "createdAt": time.time(),
         "error": None,
+        "provider": None,
         "collector": None,
         "geminiVerified": False,
     }
@@ -1954,6 +1978,7 @@ def get_collector_status(task_id: str, from_index: int = 0):
         "downloadUrl": task.get("downloadUrl"),
         "fileName": task.get("fileName"),
         "error": task.get("error"),
+        "provider": task.get("provider"),
         "historyId": task.get("historyId"),
         "searchQuery": task.get("searchQuery", ""),
     }
@@ -2907,8 +2932,11 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
             "results": [{**dict(r), "enrichmentStatus": "out_of_credits", "notes": "Contact API keys missing."} for r in records],
         }
 
+    lo_endpoint = (user_keys.get("leadocean_endpoint") or "").strip() if user else ""
     wl_client = WizLeadsClient(api_key=wl_key) if wl_key else None
-    lo_enricher = LeadOceanEnricher(api_key=lo_key) if lo_key else None
+    lo_enricher = LeadOceanEnricher(api_key=lo_key, endpoint_url=lo_endpoint or None) if lo_key else None
+    serper_k = (user_keys.get("serper_key") or os.environ.get("SERPER_API_KEY", "")).strip()
+    serp_k = (user_keys.get("serpapi_key") or os.environ.get("SERPAPI_KEY", "")).strip()
     enriched_results: List[Dict[str, Any]] = []
 
     for idx, r in enumerate(records):
@@ -3004,8 +3032,71 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
         note_parts: List[str] = []
         wl_credit_err: Optional[WizLeadsCreditError] = None
 
+        # Pre-resolve missing LinkedIn URL or Company Website on cloud deployments using user's API keys
+        if not person_li and (person_name or comp_name):
+            if serper_k or serp_k:
+                try:
+                    finder_li = DecisionMakerFinder(serpapi_key=serp_k, serper_key=serper_k, wizleads_key=wl_key, engine="serper" if serper_k else "serpapi")
+                    if person_name and comp_name:
+                        from decision_maker_finder import serper_search, serp_search, clean_linkedin_url as clean_dm_li
+                        q_p = f'site:linkedin.com/in "{person_name}" "{comp_name}"'
+                        hits = serper_search(q_p, serper_k, num=5) if serper_k else serp_search(q_p, serp_k, num=5)
+                        for h in hits:
+                            cand_li = clean_dm_li(h.get("link", ""))
+                            if cand_li:
+                                person_li = cand_li
+                                break
+                    if not person_li and comp_name:
+                        dm_res = finder_li.find_decision_maker(company=str(comp_name).strip(), website=str(comp_site).strip())
+                        if dm_res.personal_linkedin_url:
+                            person_li = dm_res.personal_linkedin_url
+                            if not person_name and dm_res.decision_maker_name:
+                                person_name = dm_res.decision_maker_name
+                except Exception:
+                    pass
+
+        if (not comp_site or (lo_enricher and not person_li)) and comp_name and wl_client and provider_mode in ("waterfall", "wizleads"):
+            try:
+                comp_li_hint = (
+                    r.get("companyLinkedinUrl")
+                    or (r.get("customFields", {}) or {}).get("Company LinkedIn")
+                    or ""
+                )
+                if not comp_site and comp_li_hint:
+                    comp_meta = wl_client.enrich_company([str(comp_li_hint).strip()])
+                    if comp_meta and isinstance(comp_meta, list):
+                        comp_site = str(comp_meta[0].get("website") or "").strip()
+                if (not comp_site or (lo_enricher and not person_li)) and person_name:
+                    wl_prof = _find_linkedin_via_wizleads(wl_client, str(person_name).strip(), str(comp_name).strip())
+                    if wl_prof:
+                        if not comp_site and wl_prof.get("Company website"):
+                            comp_site = str(wl_prof["Company website"]).strip()
+                        if not person_li and wl_prof.get("Profile URL"):
+                            person_li = str(wl_prof["Profile URL"]).strip()
+                        if wl_prof.get("Email") and not found_email:
+                            found_email = str(wl_prof["Email"]).strip()
+                            sources_used.append("WizLeads")
+            except WizLeadsCreditError as wce:
+                wl_credit_err = wce
+                if provider_mode == "wizleads" or not lo_enricher:
+                    out_record["enrichmentStatus"] = "out_of_credits"
+                    out_record["notes"] = wce.message
+                    out_record["customFields"]["Enrich Status"] = "out_of_credits"
+                    enriched_results.append(out_record)
+                    for remaining_rec in records[idx + 1:]:
+                        enriched_results.append(dict(remaining_rec))
+                    return {
+                        "status": "out_of_credits",
+                        "outOfCredits": True,
+                        "provider": "wizleads",
+                        "message": f"WizLeads: {wce.message}",
+                        "results": enriched_results,
+                    }
+            except Exception:
+                pass
+
         # STEP 1: WizLeads Email Finder only (waterfall or wizleads mode — never extracts phone numbers)
-        if provider_mode in ("waterfall", "wizleads") and wl_client and not found_email:
+        if provider_mode in ("waterfall", "wizleads") and wl_client and not wl_credit_err and not found_email:
             try:
                 wl_res = wl_client.enrich_person_contact(
                     name=str(person_name).strip(),
@@ -3075,45 +3166,63 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
                         or "401" in err_msg
                         or "402" in err_msg
                         or "403" in err_msg
+                        or "429" in err_msg
                         or "api_key is missing" in err_msg
-                        or any(w in err_msg for w in ["credit", "quota", "balance", "insufficient", "payment"])
+                        or any(w in err_msg for w in ["credit", "quota", "balance", "insufficient", "payment", "rate limit", "expired"])
                     )
                 )
 
                 if is_credit_or_auth_error:
-                    # Only fail the batch if LeadOcean is the only provider OR WizLeads also hit a credit error (or wasn't configured)
-                    if provider_mode == "leadocean" or wl_credit_err or not wl_client:
-                        raw_msg = res.raw_error or res.enrich_status or "Key is out of credits or unauthorized (HTTP 401/402)."
-                        is_support_contact = "contact support@leadocean.io" in raw_msg.lower() or "unauthorized." in raw_msg.lower()
-                        if found_email or found_phone:
-                            if found_email:
-                                out_record["email"] = found_email
-                                out_record["customFields"]["Email"] = found_email
-                            if found_phone:
-                                out_record["phone"] = found_phone
-                                out_record["customFields"]["Phone"] = found_phone
-                        out_record["enrichmentStatus"] = "out_of_credits"
-                        out_record["notes"] = raw_msg
-                        out_record["customFields"]["Enrich Status"] = "out_of_credits"
-                        enriched_results.append(out_record)
-                        for remaining_rec in records[idx + 1:]:
-                            enriched_results.append(dict(remaining_rec))
-                        return {
-                            "status": "leadocean_auth_blocked" if is_support_contact else "out_of_credits",
-                            "outOfCredits": not is_support_contact,
-                            "isIpBlocked": is_support_contact,
-                            "provider": "wizleads" if wl_credit_err else "leadocean",
-                            "message": (
-                                "LeadOcean Cloud Access Restriction: 'Unauthorized. Contact support@leadocean.io for access.' "
-                                "Switch provider to WizLeads API above or run on localhost."
-                                if is_support_contact
-                                else f"LeadOcean: {raw_msg}"
-                            ),
-                            "detail": raw_msg,
-                            "results": enriched_results,
-                        }
-                    else:
-                        note_parts.append(f"LeadOcean skipped ({res.raw_error or res.enrich_status})")
+                    raw_msg = res.raw_error or res.enrich_status or "Key is out of credits or unauthorized (HTTP 401/402)."
+                    is_support_contact = "contact support@leadocean.io" in raw_msg.lower() or "unauthorized." in raw_msg.lower()
+                    if found_email or found_phone:
+                        if found_email:
+                            out_record["email"] = found_email
+                            out_record["emailStatus"] = "verified"
+                            out_record["customFields"]["Email"] = found_email
+                        if found_phone:
+                            out_record["phone"] = found_phone
+                            out_record["phoneType"] = "direct"
+                            out_record["customFields"]["Phone"] = found_phone
+                    out_record["enrichmentStatus"] = "out_of_credits"
+                    out_record["notes"] = raw_msg
+                    out_record["customFields"]["Enrich Status"] = "out_of_credits"
+                    enriched_results.append(out_record)
+                    for remaining_rec in records[idx + 1:]:
+                        enriched_results.append(dict(remaining_rec))
+                    return {
+                        "status": "leadocean_auth_blocked" if is_support_contact else "out_of_credits",
+                        "outOfCredits": not is_support_contact,
+                        "isIpBlocked": is_support_contact,
+                        "provider": "wizleads" if wl_credit_err else "leadocean",
+                        "message": (
+                            "LeadOcean Cloud Access Restriction: 'Unauthorized. Contact support@leadocean.io for access.' "
+                            "Switch provider to 'WizLeads Only (Email ID Only)' above or run on localhost."
+                            if is_support_contact
+                            else f"LeadOcean: {raw_msg}"
+                        ),
+                        "detail": raw_msg,
+                        "results": enriched_results,
+                    }
+
+                if res.raw_error and res.enrich_status in ("skipped_missing_input", "error"):
+                    note_parts.append(res.raw_error)
+
+        # If WizLeads failed due to credit/auth error in waterfall and nothing could be enriched, surface WizLeads credit error!
+        if wl_credit_err and not found_email and not found_phone:
+            out_record["enrichmentStatus"] = "out_of_credits"
+            out_record["notes"] = wl_credit_err.message
+            out_record["customFields"]["Enrich Status"] = "out_of_credits"
+            enriched_results.append(out_record)
+            for remaining_rec in records[idx + 1:]:
+                enriched_results.append(dict(remaining_rec))
+            return {
+                "status": "out_of_credits",
+                "outOfCredits": True,
+                "provider": "wizleads",
+                "message": f"WizLeads: {wl_credit_err.message}",
+                "results": enriched_results,
+            }
 
         if found_email:
             out_record["email"] = found_email
@@ -3381,7 +3490,7 @@ def enrich_company_websites(payload: WebsiteEnrichmentPayload, authorization: Op
         except Exception as e:
             logger.warning(f"Gemini website research error: {e}")
 
-        if is_gemini_credit_error and engine == "gemini":
+        if is_gemini_credit_error and (engine == "gemini" or not results_map):
             return {
                 "status": "out_of_credits",
                 "outOfCredits": True,

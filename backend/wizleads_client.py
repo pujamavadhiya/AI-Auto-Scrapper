@@ -234,9 +234,19 @@ class WizLeadsClient:
                     continue
                 return {"email": None, "error": f"Lookup pending timeout ({resp.status_code})"}
             if resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                if isinstance(data, dict):
+                    err_str = str(data.get("error") or data.get("detail") or "")
+                    low_err = err_str.lower()
+                    if any(w in low_err for w in ("credit", "quota", "insufficient", "unauthorized", "invalid api key", "expired")):
+                        raise WizLeadsCreditError(f"WizLeads credit/auth error: {err_str}", status_code=402)
+                return data
             if resp.status_code == 400:
-                return {"email": None, "error": self._extract_detail(resp) or "Invalid input"}
+                detail = self._extract_detail(resp) or "Invalid input"
+                low_det = detail.lower()
+                if any(w in low_det for w in ("credit", "quota", "insufficient", "unauthorized", "invalid api key", "expired")):
+                    raise WizLeadsCreditError(f"WizLeads credit/auth error (400): {detail}", status_code=402)
+                return {"email": None, "error": detail}
             return {"email": None, "error": self._extract_detail(resp) or f"HTTP {resp.status_code}"}
         return {"email": None, "error": "Pending lookup timed out"}
 
@@ -289,10 +299,12 @@ class WizLeadsClient:
         if want_email and name and website:
             fname, lname = split_first_last_name(name)
             res = self.find_work_email(fname, lname, website)
-            if res.get("email"):
-                email = str(res["email"]).strip()
-                email_provider = str(res.get("provider") or "")
-                catchall = str(res.get("catchall") or "")
+            nested_data = res.get("data") if isinstance(res.get("data"), dict) else {}
+            found_work = res.get("email") or res.get("work_email") or res.get("workEmail") or nested_data.get("email")
+            if found_work:
+                email = str(found_work).strip()
+                email_provider = str(res.get("provider") or nested_data.get("provider") or "")
+                catchall = str(res.get("catchall") or nested_data.get("catchall") or "")
                 notes.append(f"Work email via WizLeads ({email_provider or 'verified'})")
             elif res.get("error"):
                 notes.append(f"Work email: {res['error']}")

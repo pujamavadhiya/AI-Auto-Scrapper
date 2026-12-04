@@ -36,6 +36,7 @@ import { getApiBaseUrl, getAuthHeaders } from '../config/api';
 import { historyService } from '../services/historyService';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
+import { OutOfCreditsBanner } from '../components/common/OutOfCreditsBanner';
 
 export interface ScrapedProfile {
   'Company name': string;
@@ -103,7 +104,7 @@ export const cleanLinkedInUrl = (url: string, fullName: string = '', company: st
 };
 
 export const KeywordLeadCollector: React.FC = () => {
-  const { keys: authKeys } = useAuth();
+  const { keys: authKeys, updateKeys } = useAuth();
 
   // Input Configuration State
   const [keywords, setKeywords] = useState<string[]>(['SaaS']);
@@ -139,8 +140,13 @@ export const KeywordLeadCollector: React.FC = () => {
   const [activeEngine, setActiveEngine] = useState<string>('ddg');
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [status, setStatus] = useState<'idle' | 'running' | 'target_reached' | 'completed' | 'stopped' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'running' | 'target_reached' | 'completed' | 'stopped' | 'error' | 'out_of_credits'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [outOfCredits, setOutOfCredits] = useState<{
+    active: boolean;
+    provider: 'wizleads' | 'serpapi' | 'serper' | 'gemini';
+    message: string;
+  } | null>(null);
 
   // Table Search Filter
   const [tableSearch, setTableSearch] = useState('');
@@ -278,6 +284,12 @@ export const KeywordLeadCollector: React.FC = () => {
     targetCount?: number;
     titles?: string[];
     companySize?: string;
+    overrideKeys?: {
+      wizleadsApiKey?: string;
+      serpapiKey?: string;
+      serperKey?: string;
+      geminiApiKey?: string;
+    };
   }) => {
     const activeKeywords = overrides?.keywords || keywords;
     const activeCountry = overrides?.country ?? country;
@@ -298,6 +310,7 @@ export const KeywordLeadCollector: React.FC = () => {
     setDownloadUrl(null);
     setFileName(null);
     setErrorMessage(null);
+    setOutOfCredits(null);
     setProgressMessage('Connecting to search workers...');
 
     const apiBase = getApiBaseUrl();
@@ -311,10 +324,10 @@ export const KeywordLeadCollector: React.FC = () => {
     }
 
     const activeSettings = storageService.getSettings();
-    const effectiveGeminiKey = (authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
-    const effectiveSerpapiKey = (authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
-    const effectiveSerperKey = (authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
-    const effectiveWizleadsKey = (authKeys?.wizleads_api_key || activeSettings?.wizleadsApiKey || '').trim();
+    const effectiveGeminiKey = (overrides?.overrideKeys?.geminiApiKey || authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
+    const effectiveSerpapiKey = (overrides?.overrideKeys?.serpapiKey || authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
+    const effectiveSerperKey = (overrides?.overrideKeys?.serperKey || authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
+    const effectiveWizleadsKey = (overrides?.overrideKeys?.wizleadsApiKey || authKeys?.wizleads_api_key || activeSettings?.wizleadsApiKey || '').trim();
 
     try {
       const res = await fetch(`${apiBase}/api/collector/start`, {
@@ -459,6 +472,18 @@ export const KeywordLeadCollector: React.FC = () => {
             });
           }
           clearInterval(pollIntervalRef.current);
+        } else if (data.status === 'out_of_credits') {
+          setIsRunning(false);
+          setStatus('out_of_credits');
+          const prov = (data.provider || (collectorEngine === 'wizleads' ? 'wizleads' : 'serpapi')) as 'wizleads' | 'serpapi' | 'serper' | 'gemini';
+          const msg = data.error || data.progressMessage || `${prov.toUpperCase()} API key is out of credits or quota exceeded.`;
+          setErrorMessage(msg);
+          setOutOfCredits({
+            active: true,
+            provider: prov,
+            message: msg,
+          });
+          clearInterval(pollIntervalRef.current);
         } else if (data.status === 'error') {
           setIsRunning(false);
           setStatus('error');
@@ -562,6 +587,14 @@ export const KeywordLeadCollector: React.FC = () => {
           if (t.downloadUrl) setDownloadUrl(t.downloadUrl);
           if (t.fileName) setFileName(t.fileName);
           if (t.progressMessage) setProgressMessage(t.progressMessage);
+          if (t.status === 'out_of_credits') {
+            const prov = (t.provider || 'wizleads') as 'wizleads' | 'serpapi' | 'serper' | 'gemini';
+            const msg = t.error || t.progressMessage || `${prov.toUpperCase()} API key is out of credits.`;
+            setErrorMessage(msg);
+            setOutOfCredits({ active: true, provider: prov, message: msg });
+          } else if (t.status === 'error' && t.error) {
+            setErrorMessage(t.error);
+          }
         }
       } catch (e) {
         console.error('Error restoring active scraping task:', e);
@@ -804,6 +837,72 @@ export const KeywordLeadCollector: React.FC = () => {
               </span>
             </div>
           </div>
+        </div>
+      )}
+
+      {outOfCredits?.active && (
+        <OutOfCreditsBanner
+          providerName={
+            outOfCredits.provider === 'wizleads'
+              ? 'WizLeads'
+              : outOfCredits.provider === 'serper'
+              ? 'Serper.dev'
+              : outOfCredits.provider === 'gemini'
+              ? 'Google Gemini'
+              : 'SerpAPI'
+          }
+          message={outOfCredits.message}
+          onSaveAndResume={async (newKey) => {
+            const cleanKey = newKey.trim();
+            const prov = outOfCredits.provider;
+            const overrideKeys: any = {};
+            if (cleanKey) {
+              if (prov === 'wizleads') {
+                await updateKeys({ wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey });
+                storageService.saveSettings({ wizleadsApiKey: cleanKey });
+                overrideKeys.wizleadsApiKey = cleanKey;
+              } else if (prov === 'serper') {
+                await updateKeys({ serper_key: cleanKey, serperKey: cleanKey });
+                storageService.saveSettings({ serperApiKey: cleanKey });
+                overrideKeys.serperKey = cleanKey;
+              } else if (prov === 'gemini') {
+                await updateKeys({ gemini_api_key: cleanKey, geminiApiKey: cleanKey });
+                storageService.saveSettings({ geminiApiKey: cleanKey });
+                overrideKeys.geminiApiKey = cleanKey;
+              } else {
+                await updateKeys({ serpapi_key: cleanKey, serpapiKey: cleanKey });
+                storageService.saveSettings({ serpApiKey: cleanKey });
+                overrideKeys.serpapiKey = cleanKey;
+              }
+            }
+            setOutOfCredits(null);
+            setErrorMessage(null);
+            handleStartScraping({ overrideKeys });
+          }}
+          onResume={() => {
+            setOutOfCredits(null);
+            setErrorMessage(null);
+            handleStartScraping();
+          }}
+          onDismiss={() => setOutOfCredits(null)}
+        />
+      )}
+
+      {errorMessage && !outOfCredits?.active && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-3 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <div className="font-bold text-sm text-rose-950">Scraping Stopped / API Error</div>
+            <p className="text-rose-800 mt-0.5 leading-relaxed">{errorMessage}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-600 hover:text-rose-900 p-1"
+            title="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
