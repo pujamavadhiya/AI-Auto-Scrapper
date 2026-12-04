@@ -208,7 +208,7 @@ def search_ddg(query, page):
         last_err = None
         for backend_name in backends:
             try:
-                d = DDGS(timeout=8)
+                d = DDGS(timeout=5)
                 res = list(d.text(clean_q, backend=backend_name, max_results=10))
                 if res:
                     break

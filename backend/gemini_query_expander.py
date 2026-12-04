@@ -294,7 +294,7 @@ def search_serper(query: str, page: int = 1, api_key: Optional[str] = None) -> O
     payload = {"q": query, "num": 10, "page": page}
 
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=25)
+        r = requests.post(url, headers=headers, json=payload, timeout=12)
         if r.status_code == 200:
             data = r.json()
             organic = data.get("organic", [])

@@ -24,7 +24,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -616,25 +616,43 @@ def li_title_name(title: str) -> str:
     return re.split(r"\s+\|\s+|\s+[-\u2013]\s+", t)[0].strip()
 
 
-def find_company_page(name: str, crit: Criteria, order: List[str]) -> Tuple[str, str, str, bool, bool]:
+def find_company_page(
+    name: str,
+    crit: Criteria,
+    order: List[str],
+    disabled_engines: Optional[Set[str]] = None,
+    fast_only: bool = False,
+) -> Tuple[str, str, str, bool, bool]:
     """-> (slug, li_name, snippet_text, ambiguous, failed)"""
     loc = crit.city or crit.state or ""
     query = f'site:linkedin.com/company "{display_company(name)}" {loc}'.strip()
     res = None
     serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
     serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
-    if serper_k:
+    serp_attempted = False
+    if serper_k and (not disabled_engines or "serper" not in disabled_engines):
+        serp_attempted = True
         try:
             res = search_serper(query, page=1, api_key=serper_k)
+        except CollectorCreditError:
+            if disabled_engines is not None:
+                disabled_engines.add("serper")
+            res = None
         except Exception:
             res = None
-    if not res and serp_k:
+    if res is None and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
+        serp_attempted = True
         try:
             res = search_serpapi(query, page=1, api_key=serp_k)
+        except CollectorCreditError:
+            if disabled_engines is not None:
+                disabled_engines.add("serpapi")
+            res = None
         except Exception:
             res = None
-    if not res:
-        res = lpc.run_search(query, 1, order, must=r"linkedin\.com/company/")
+    if res is None and not (fast_only and serp_attempted):
+        engine_order = order[:1] if fast_only else order
+        res = lpc.run_search(query, 1, engine_order, must=r"linkedin\.com/company/")
     if res is None:
         return "", "", "", False, True
     hits = {}
@@ -660,7 +678,13 @@ def find_company_page(name: str, crit: Criteria, order: List[str]) -> Tuple[str,
     return slug, nm, text, False, False
 
 
-def get_company_info(cand: Dict[str, Any], cache: Dict[str, Any], crit: Criteria, idx: int) -> Tuple[Dict[str, Any], bool]:
+def get_company_info(
+    cand: Dict[str, Any],
+    cache: Dict[str, Any],
+    crit: Criteria,
+    idx: int,
+    disabled_engines: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     """Runs in a worker thread. Returns (info, retry_later)."""
     ent = cache.get(lpc.norm_company(cand["name"]), {})
     info = ent.get("info") or new_info()
@@ -675,7 +699,14 @@ def get_company_info(cand: Dict[str, Any], cache: Dict[str, Any], crit: Criteria
             info["from_verified_query"] = True
             apply_fields(info, snippet_fields(cand.get("snippet", "")), "LinkedIn (search result)")
         else:
-            slug, nm, text, amb, failed = find_company_page(cand["name"], crit, order)
+            has_prefilled = bool(cand.get("prefilled_dm"))
+            slug, nm, text, amb, failed = find_company_page(
+                cand["name"],
+                crit,
+                order,
+                disabled_engines=disabled_engines,
+                fast_only=has_prefilled,
+            )
             if failed and not cand.get("prefilled_dm"):
                 return info, True
             info.update(slug=slug, li_name=nm or cand["name"], ambiguous=amb, snippet=cand.get("snippet", ""))
@@ -883,17 +914,12 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
     generic = is_generic_name(cand_name)
     loc = crit.city or crit.state or crit.country
 
-    titles_or = " OR ".join(f'"{t}"' for t in crit.titles[:5]) if crit.titles else '"CEO" OR "Founder" OR "Director" OR "VP"'
+    titles_or = " OR ".join(f'"{t}"' for t in crit.titles[:4]) if crit.titles else '"CEO" OR "Founder" OR "Director" OR "VP"'
     queries = [
         f'site:linkedin.com/in "{disp}" ({titles_or})',
-        f'site:linkedin.com/in "{disp}" "CEO"',
-        f'site:linkedin.com/in "{disp}" "Founder"',
-        f'site:linkedin.com/in "{disp}" "Director"',
-        f'site:linkedin.com/in "{disp}" "{loc}"' if loc else None,
-        f'site:linkedin.com/in "{disp}"',
+        f'site:linkedin.com/in "{disp}" ("CEO" OR "Founder" OR "Owner")',
+        f'site:linkedin.com/in "{disp}" "{loc}"' if loc else f'site:linkedin.com/in "{disp}"',
     ]
-    if cand_name != disp:
-        queries.append(f'site:linkedin.com/in "{cand_name}"')
     queries = [q for q in queries if q]
 
     order = lpc.ENGINES[idx % len(lpc.ENGINES):] + lpc.ENGINES[:idx % len(lpc.ENGINES)]
@@ -901,9 +927,11 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
     serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
     serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
 
-    for q in queries:
+    for q_idx, q in enumerate(queries):
         res = None
+        paid_attempted = False
         if serper_k and (not disabled_engines or "serper" not in disabled_engines):
+            paid_attempted = True
             try:
                 res = search_serper(q, page=1, api_key=serper_k)
             except CollectorCreditError:
@@ -912,7 +940,8 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
                 res = None
             except Exception:
                 res = None
-        if not res and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
+        if res is None and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
+            paid_attempted = True
             try:
                 res = search_serpapi(q, page=1, api_key=serp_k)
             except CollectorCreditError:
@@ -921,8 +950,8 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
                 res = None
             except Exception:
                 res = None
-        if not res:
-            res = lpc.run_search(q, 1, order)
+        if res is None and (not paid_attempted or q_idx == 0):
+            res = lpc.run_search(q, 1, order[:2] if paid_attempted else order)
             time.sleep(random.uniform(*lpc.DELAY_RANGE))
         if res is None:
             failed = True
@@ -1057,6 +1086,8 @@ def candidates_from(job: Dict[str, Any], results: List[Dict[str, str]], crit: Op
                     continue
                 co_raw = p.get("company") or ""
                 co = clean_extracted_company(co_raw)
+                if nt(co) in ("linkedin", "linkedin member", "self employed", "freelance"):
+                    co = ""
                 if not co or len(co) < 2:
                     co = f"{p['full_name']} Enterprise"
                 dm_prefill = {
@@ -1231,13 +1262,17 @@ class KeywordLinkedInCollector:
                                 cands.append(c)
                     page_found_cands += len(cands)
 
-                    for s in range(0, len(cands), lpc.WORKERS * 4):
+                    chunk_sz = max(2, min(lpc.WORKERS * 2, (crit.limit - total) * 2))
+                    s = 0
+                    while s < len(cands):
                         if total >= crit.limit or self.stop_requested.is_set():
                             break
-                        chunk = cands[s:s + lpc.WORKERS * 4]
+                        chunk = cands[s:s + chunk_sz]
+                        s += len(chunk)
 
+                        self.emit("enrich_start", {"count": len(chunk)})
                         # 1. Company verification
-                        got = list(ex.map(lambda a: get_company_info(a[1], cache, crit, a[0]), list(enumerate(chunk))))
+                        got = list(ex.map(lambda a: get_company_info(a[1], cache, crit, a[0], disabled_engines=disabled_engines), list(enumerate(chunk))))
                         infos = [g[0] for g in got]
                         apify_batch(infos)
 
@@ -1254,18 +1289,28 @@ class KeywordLinkedInCollector:
                                 continue
                             passed.append((c, info))
 
-                        # 2. Decision Maker search for companies that passed
-                        def dm_task(a):
-                            i, (c, info) = a
-                            ent = cache.get(lpc.norm_company(c["name"]), {})
+                        # 2. Decision Maker search for companies that passed (streaming via as_completed)
+                        def dm_task(i_val, c_val, info_val):
+                            ent = cache.get(lpc.norm_company(c_val["name"]), {})
                             if ent.get("dm") is not None:
-                                return ent["dm"], False
-                            if c.get("prefilled_dm"):
-                                return [c["prefilled_dm"]], False
-                            return find_decision_makers(c["name"], info, crit, i, disabled_engines=disabled_engines)
+                                return c_val, info_val, ent["dm"], False
+                            if c_val.get("prefilled_dm"):
+                                return c_val, info_val, [c_val["prefilled_dm"]], False
+                            dm_list, dm_retry = find_decision_makers(c_val["name"], info_val, crit, i_val, disabled_engines=disabled_engines)
+                            return c_val, info_val, dm_list, dm_retry
 
-                        dms = list(ex.map(dm_task, list(enumerate(passed))))
-                        for (c, info), (dm, retry) in zip(passed, dms):
+                        if passed:
+                            self.emit("query_start", {
+                                "query": f"Finding decision makers for {len(passed)} companies (first: {passed[0][0]['name']})...",
+                                "engine": "serper (google)" if (crit.serper_api_key or os.environ.get("SERPER_API_KEY")) and "serper" not in disabled_engines else "free search",
+                            })
+                        dm_futures = [ex.submit(dm_task, i, c, info) for i, (c, info) in enumerate(passed)]
+                        for fut in as_completed(dm_futures):
+                            if total >= crit.limit or self.stop_requested.is_set():
+                                for pf in dm_futures:
+                                    pf.cancel()
+                                break
+                            c, info, dm, retry = fut.result()
                             k = lpc.norm_company(c["name"])
                             if retry and not dm:
                                 seen.discard(k)
@@ -1274,8 +1319,6 @@ class KeywordLinkedInCollector:
                             if not dm and crit.require_dm:
                                 rejects["no verified decision maker"] += 1
                                 continue
-                            if total >= crit.limit or self.stop_requested.is_set():
-                                break
 
                             top = dm[0] if dm else {}
                             others = "; ".join(f"{d['name']} ({d['title']}) {d['url']}" for d in dm[1:3])
