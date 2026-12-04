@@ -50,7 +50,7 @@ from linkedin_finder import (
     RowResult,
     FatalSerpError,
 )
-from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_linkedin_url
+from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_linkedin_url, CollectorCreditError
 from social_media_scraper import SocialMediaScraper
 from decision_maker_finder import DecisionMakerFinder, CreditLimitError
 from leadocean_enricher import LeadOceanEnricher, load_config as load_leadocean_config
@@ -1178,9 +1178,13 @@ def _run_collector_thread(
         final_status = "stopped" if collector.stop_requested.is_set() else "completed"
         task["status"] = final_status
         task["progressMessage"] = (
-            f"Done! Exactly {len(rows)} verified profiles cleaned with Gemini AI and saved to your history."
-            if task.get("geminiVerified")
-            else f"Done! Exactly {len(rows)} verified profiles saved to your history."
+            "Completed with 0 leads found. Free search engines may be rate-limited or filters too narrow — configure a Serper.dev / SerpApi key in Settings or broaden your location/keywords."
+            if len(rows) == 0
+            else (
+                f"Done! Exactly {len(rows)} verified profiles cleaned with Gemini AI and saved to your history."
+                if task.get("geminiVerified")
+                else f"Done! Exactly {len(rows)} verified profiles saved to your history."
+            )
         )
 
         # Commit final complete dataset to user's database history
@@ -1205,6 +1209,13 @@ def _run_collector_thread(
         except Exception as db_err:
             logger.warning(f"Error persisting final search history: {db_err}")
 
+    except (CreditLimitError, CollectorCreditError) as ce:
+        prov = getattr(ce, "provider", None) or "serpapi"
+        err_msg = getattr(ce, "message", None) or str(ce)
+        task["status"] = "out_of_credits"
+        task["provider"] = prov
+        task["error"] = err_msg
+        task["progressMessage"] = f"Paused: {prov} key is invalid or out of credits ({err_msg})"
     except Exception as e:
         traceback.print_exc()
         task["status"] = "error"
@@ -1301,6 +1312,7 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
         "fileName": None,
         "createdAt": time.time(),
         "error": None,
+        "provider": None,
         "collector": None,
         "geminiVerified": False,
     }
@@ -1385,6 +1397,7 @@ def get_collector_status(task_id: str, from_index: int = 0):
         "downloadUrl": task.get("downloadUrl"),
         "fileName": task.get("fileName"),
         "error": task.get("error"),
+        "provider": task.get("provider"),
         "historyId": task.get("historyId"),
         "searchQuery": task.get("searchQuery", ""),
     }
@@ -2232,14 +2245,17 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
     user = get_current_user_optional(authorization)
     user_keys = database.get_user_keys(user["id"]) if user else {}
 
-    if payload.apiKey is not None:
+    if payload.apiKey is not None and payload.apiKey.strip():
         api_key = payload.apiKey.strip()
+        if user:
+            database.update_user_keys(user["id"], {"leadocean_api_key": api_key})
+        os.environ["LEADOCEAN_API_KEY"] = api_key
     else:
         api_key = (
             (user_keys.get("leadocean_api_key") or "").strip()
             or os.environ.get("LEADOCEAN_API_KEY", "").strip()
         )
-    delay = payload.delay or 0.3
+    delay = payload.delay if payload.delay is not None else 0.3
     overwrite = bool(payload.overwrite)
 
     if not api_key:
@@ -2263,7 +2279,10 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
             ],
         }
 
-    enricher = LeadOceanEnricher(api_key=api_key)
+    lo_endpoint = (user_keys.get("leadocean_endpoint") or "").strip() if user else ""
+    serper_k = (user_keys.get("serper_key") or os.environ.get("SERPER_API_KEY", "")).strip()
+    serp_k = (user_keys.get("serpapi_key") or os.environ.get("SERPAPI_KEY", "")).strip()
+    enricher = LeadOceanEnricher(api_key=api_key, endpoint_url=lo_endpoint or None)
     enriched_results: List[Dict[str, Any]] = []
 
     for idx, r in enumerate(records):
@@ -2353,12 +2372,36 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
             or ""
         )
 
+        # Fast LinkedIn URL pre-resolution using the logged-in user's configured Serper/SerpApi keys
+        if not person_li and (person_name or comp_name) and (serper_k or serp_k):
+            try:
+                from decision_maker_finder import serper_search, serp_search, clean_linkedin_url as clean_dm_li
+                if person_name and comp_name:
+                    q_p = f'site:linkedin.com/in "{person_name}" "{comp_name}"'
+                    hits = serper_search(q_p, serper_k, num=5) if serper_k else serp_search(q_p, serp_k, num=5)
+                    for h in hits:
+                        cand_li = clean_dm_li(h.get("link", ""))
+                        if cand_li:
+                            person_li = cand_li
+                            break
+                if not person_li and comp_name:
+                    finder_li = DecisionMakerFinder(serpapi_key=serp_k, serper_key=serper_k, engine="serper" if serper_k else "serpapi")
+                    dm_res = finder_li.find_decision_maker(company=str(comp_name).strip(), website=str(comp_site).strip())
+                    if dm_res.personal_linkedin_url:
+                        person_li = dm_res.personal_linkedin_url
+                        if not person_name and dm_res.decision_maker_name:
+                            person_name = dm_res.decision_maker_name
+            except Exception:
+                pass
+
         res = enricher.enrich_single(
             company=str(comp_name).strip(),
             website=str(comp_site).strip(),
             name=str(person_name).strip(),
             linkedin_url=str(person_li).strip(),
             api_key=api_key,
+            email_hint=str(existing_email or "").strip(),
+            phone_hint=str(existing_phone or "").strip(),
         )
 
         out_record = dict(r)
@@ -2397,8 +2440,9 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
                 or "401" in err_msg
                 or "402" in err_msg
                 or "403" in err_msg
+                or "429" in err_msg
                 or "api_key is missing" in err_msg
-                or any(w in err_msg for w in ["credit", "quota", "balance", "insufficient", "payment"])
+                or any(w in err_msg for w in ["credit", "quota", "balance", "insufficient", "payment", "rate limit", "expired"])
             )
         )
 

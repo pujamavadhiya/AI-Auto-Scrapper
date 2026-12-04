@@ -58,6 +58,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "request_map": {
         "linkedin_url": "{linkedin}",
         "reveal_email": True,
+        "reveal_phone": True,
     },
     "email_paths": [
         "data.contact_data.contact_emails",
@@ -347,7 +348,7 @@ def extract_phone(data: Any) -> str:
         # Priority 1: Verified/valid phones
         for item in contact_phones:
             if isinstance(item, dict):
-                ph = str(item.get("phone") or item.get("number") or item.get("phone_number") or item.get("value") or "").strip()
+                ph = str(item.get("phone") or item.get("number") or item.get("phone_number") or item.get("raw") or item.get("sanitized_number") or item.get("e164") or item.get("value") or "").strip()
                 st = str(item.get("status") or "").lower()
                 if ph and len(re.sub(r"\D", "", ph)) >= 7 and st in ("verified", "valid"):
                     return ph
@@ -355,14 +356,14 @@ def extract_phone(data: Any) -> str:
         # Priority 2: Direct or mobile phones
         for item in contact_phones:
             if isinstance(item, dict):
-                ph = str(item.get("phone") or item.get("number") or item.get("phone_number") or item.get("value") or "").strip()
+                ph = str(item.get("phone") or item.get("number") or item.get("phone_number") or item.get("raw") or item.get("sanitized_number") or item.get("e164") or item.get("value") or "").strip()
                 tp = str(item.get("type") or "").lower()
                 if ph and len(re.sub(r"\D", "", ph)) >= 7 and ("direct" in tp or "mobile" in tp or "work" in tp):
                     return ph
 
         # Priority 3: Any valid phone in contact_phones
         for item in contact_phones:
-            ph = item.get("phone") or item.get("number") or item.get("phone_number") or item.get("value") if isinstance(item, dict) else (str(item) if isinstance(item, str) else "")
+            ph = (item.get("phone") or item.get("number") or item.get("phone_number") or item.get("raw") or item.get("sanitized_number") or item.get("e164") or item.get("value")) if isinstance(item, dict) else (str(item) if isinstance(item, str) else "")
             if ph and isinstance(ph, str) and len(re.sub(r"\D", "", ph)) >= 7:
                 return ph.strip()
 
@@ -448,6 +449,7 @@ def call_api(cfg: Dict[str, Any], ctx: Dict[str, str], api_key: str) -> Tuple[Op
         url = "https://api.leadocean.io/v1/people/enrich"
 
     max_retries = cfg.get("max_retries", 3)
+    last_err = "failed_after_retries"
     for attempt in range(1, max_retries + 1):
         try:
             if method == "GET":
@@ -455,7 +457,13 @@ def call_api(cfg: Dict[str, Any], ctx: Dict[str, str], api_key: str) -> Tuple[Op
             else:
                 r = requests.request(method, url, params=params, json=payload, headers=headers, timeout=timeout)
 
-            if r.status_code in (429, 500, 502, 503, 504):
+            if r.status_code == 429:
+                last_err = f"credits_required_http_429: {r.text[:200]}"
+                wait = int(r.headers.get("Retry-After", 2 * attempt)) if r.headers.get("Retry-After", "").isdigit() else 2 * attempt
+                time.sleep(wait)
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                last_err = f"http_{r.status_code}: {r.text[:200]}"
                 wait = int(r.headers.get("Retry-After", 2 * attempt)) if r.headers.get("Retry-After", "").isdigit() else 2 * attempt
                 time.sleep(wait)
                 continue
@@ -466,18 +474,29 @@ def call_api(cfg: Dict[str, Any], ctx: Dict[str, str], api_key: str) -> Tuple[Op
             if r.status_code == 404:
                 return {}, "not_found"
             if r.status_code >= 400:
-                if any(w in r.text.lower() for w in ["credit", "balance", "quota", "payment", "insufficient"]):
+                if any(w in r.text.lower() for w in ["credit", "balance", "quota", "payment", "insufficient", "limit", "expired"]):
                     return None, f"credits_required_http_{r.status_code}: {r.text[:200]}"
                 return None, f"http_{r.status_code}: {r.text[:200]}"
             try:
-                return r.json(), ""
+                parsed = r.json()
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    err_val = parsed.get("error")
+                    if isinstance(err_val, dict):
+                        err_val = err_val.get("message") or err_val.get("code") or str(err_val)
+                    err_str = str(err_val or parsed.get("message") or "")
+                    low_err = err_str.lower()
+                    if any(w in low_err for w in ["credit", "balance", "quota", "payment", "insufficient", "unauthorized", "invalid api key", "expired"]):
+                        return None, f"credits_required: {err_str[:200]}"
+                    return None, f"api_error: {err_str[:200]}"
+                return parsed, ""
             except ValueError:
                 return None, "invalid_json_response"
         except requests.RequestException as e:
+            last_err = f"network_error: {e}"
             if attempt == max_retries:
-                return None, f"network_error: {e}"
+                return None, last_err
             time.sleep(1.5 * attempt)
-    return None, "failed_after_retries"
+    return None, last_err
 
 
 # --------------------------------------------------------------------------- #
@@ -625,8 +644,10 @@ class ContactEnrichmentResult:
 
 
 class LeadOceanEnricher:
-    def __init__(self, api_key: Optional[str] = None, config_path: str = CONFIG_PATH):
-        self.config = load_config(config_path)
+    def __init__(self, api_key: Optional[str] = None, config_path: str = CONFIG_PATH, endpoint_url: Optional[str] = None):
+        self.config = dict(load_config(config_path))
+        if endpoint_url and endpoint_url.strip():
+            self.config["url"] = endpoint_url.strip()
         env_key_name = self.config.get("api_key_env", "LEADOCEAN_API_KEY")
         self.api_key = (api_key or os.environ.get(env_key_name, "") or os.environ.get("LEADOCEAN_API_KEY", "")).strip()
 
@@ -637,6 +658,8 @@ class LeadOceanEnricher:
         name: str = "",
         linkedin_url: str = "",
         api_key: Optional[str] = None,
+        email_hint: str = "",
+        phone_hint: str = "",
     ) -> ContactEnrichmentResult:
         key = (api_key or self.api_key).strip()
         comp = (company or "").strip()
@@ -645,6 +668,8 @@ class LeadOceanEnricher:
         li = clean_linkedin(linkedin_url)
         dom = clean_domain(web)
         first, last = split_name(nm)
+        em_hint = (email_hint or "").strip()
+        ph_hint = (phone_hint or "").strip()
 
         if not key:
             return ContactEnrichmentResult(
@@ -657,15 +682,15 @@ class LeadOceanEnricher:
                 raw_error="LEADOCEAN_API_KEY is missing. Please configure LEADOCEAN_API_KEY in .env or Settings.",
             )
 
-        # If LinkedIn URL is missing, attempt auto-resolution
-        if not li and (nm or comp):
+        # If LinkedIn URL is missing and no direct email/phone identifier exists, attempt auto-resolution
+        if not li and not em_hint and not ph_hint and (nm or comp):
             res_li, res_nm = resolve_linkedin_profile(nm, comp, web)
             if res_li:
                 li = res_li
                 if not nm and res_nm:
                     nm = res_nm
 
-        if not li:
+        if not li and not em_hint and not ph_hint:
             return ContactEnrichmentResult(
                 company_name=comp,
                 decision_maker_name=nm,
@@ -673,11 +698,13 @@ class LeadOceanEnricher:
                 website=web,
                 domain=dom,
                 enrich_status="skipped_missing_input",
-                raw_error="LeadOcean requires a verified LinkedIn profile URL to retrieve email and phone.",
+                raw_error="LeadOcean requires a verified LinkedIn profile URL (or email/phone) to retrieve email and phone.",
             )
 
         ctx = {
             "linkedin": li,
+            "email": em_hint,
+            "phone": ph_hint,
             "name": nm,
             "first_name": first,
             "last_name": last,

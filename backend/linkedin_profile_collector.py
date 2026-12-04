@@ -176,7 +176,7 @@ def search_bing(query, page):
 
 DELAY_RANGE = (0.5, 1.5)                 # seconds each worker pauses after a search (random)
 WORKERS = 3                          # parallel searches (1 = slowest/safest, 4-5 = faster but more blocks)
-ENGINES = ['yahoo', 'bing']   # tried in rotation; falls back if one is blocked
+ENGINES = ['yahoo', 'bing', 'ddg']   # tried in rotation; falls back if one is blocked
 
 
 def search_yahoo(query, page):
@@ -197,12 +197,16 @@ def search_ddg(query, page):
     if DDGS is None:
         raise Blocked('ddgs not installed (pip install ddgs)')
     try:
-        try:
-            d = DDGS(timeout=3)
-            res = list(d.text(query, backend='lite', max_results=10))
-        except Exception:
-            d = DDGS(timeout=3)
-            res = list(d.text(query, max_results=10))
+        clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
+        res = []
+        for backend_name in ('duckduckgo',):
+            try:
+                d = DDGS(timeout=6)
+                res = list(d.text(clean_q, backend=backend_name, max_results=10))
+                if res:
+                    break
+            except Exception:
+                continue
         return [{'title': x.get('title', ''), 'url': x.get('href', ''), 'snippet': x.get('body', '')} for x in res or []]
     except Exception as e:
         if 'No results found' in str(e):
@@ -258,8 +262,8 @@ def parse_result(r):
     raw_title = str(r.get('title') or '')
     clean = re.split(r'\s*[|\-\u2013]\s*LinkedIn', raw_title, flags=re.I)[0].strip()
     clean = re.sub(r'\s*(\.{3}|\u2026)\s*$', '', clean).strip()
-    parts = [x.strip() for x in re.split(r'\s+[-\u2013]\s+', clean)]
-    parts += [''] * (3 - len(parts))
+    parts = [x.strip() for x in re.split(r'\s+[-\u2013|•·]\s+', clean) if x.strip()]
+    parts += [''] * max(0, 3 - len(parts))
     full_name = parts[0]
     snip = str(r.get('snippet') or '')
     title = parts[1]
@@ -282,6 +286,10 @@ def parse_result(r):
     exp = re.search(r'Experience:\s*([^\u00b7|]+)', snip, re.I)
     if exp and (not company or re.search(r'(\.{3}|\u2026)\s*$', parts[2])):
         company = tidy(exp.group(1))
+    if not company and snip:
+        at_snip = re.search(r'\b(?:Founder|Co-Founder|CEO|Owner|President|Managing Director|Director|VP|CTO|COO|Partner)\s+(?:at|@|of)\s+([A-Z][A-Za-z0-9&.,\'\s-]{1,45}?)(?=\s*(?:[·|\n]|$))', snip)
+        if at_snip:
+            company = tidy(at_snip.group(1))
     profile_url = clean_linkedin_url(link, full_name, company)
     loc_m = re.search(r'Location:\s*([^\u00b7|\n]+)', snip)
     location = loc_m.group(1).strip() if loc_m else ''

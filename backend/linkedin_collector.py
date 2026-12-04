@@ -46,6 +46,7 @@ try:
         verify_company_industry_smart,
         search_serper,
         search_serpapi,
+        CollectorCreditError,
     )
 except ImportError:
     from gemini_query_expander import (
@@ -53,6 +54,7 @@ except ImportError:
         verify_company_industry_smart,
         search_serper,
         search_serpapi,
+        CollectorCreditError,
     )
 
 logger = logging.getLogger("linkedin_collector")
@@ -355,6 +357,7 @@ def location_ok(info: Dict[str, Any], crit: Criteria) -> Tuple[bool, str]:
     if not hq:
         # Check snippet text for location confirmation
         snip = (info.get("snippet") or "").lower()
+        snip_raw = info.get("snippet") or ""
         matched_loc = False
         for alias in getattr(crit, "city_aliases", []):
             if alias and alias in snip:
@@ -366,6 +369,32 @@ def location_ok(info: Dict[str, Any], crit: Criteria) -> Tuple[bool, str]:
             hq = f"{crit.city or ''}, {crit.state}, {crit.country}".strip(", ")
             info["hq"] = hq
             matched_loc = True
+        if not matched_loc and not crit.city and not crit.state:
+            # User filtered by country only: verify snippet/country tokens or US states, or non-conflicting country
+            country_set = set(crit.country_names) | set(getattr(crit, "country_aliases", []))
+            if any(has_phrase(nt(snip), n) for n in country_set if n):
+                hq = crit.country or "United States"
+                info["hq"] = hq
+                matched_loc = True
+            elif crit.country_canon == "united states" and (
+                any(has_phrase(nt(snip), v) for v in US_STATES.values())
+                or bool(re.search(r"\b(" + "|".join(US_STATES) + r")\b", snip_raw))
+            ):
+                hq = crit.country or "United States"
+                info["hq"] = hq
+                matched_loc = True
+            elif info.get("from_verified_query"):
+                # Snippet came from a country-targeted query; ensure it doesn't belong to a different country
+                other = any(
+                    has_phrase(nt(snip), n)
+                    for c, (names, _) in COUNTRIES.items()
+                    if c != crit.country_canon
+                    for n in names
+                )
+                if not other:
+                    hq = crit.country or "United States"
+                    info["hq"] = hq
+                    matched_loc = True
         if not matched_loc:
             return False, "headquarters not verified"
 
@@ -434,6 +463,9 @@ def evaluate_company(info: Dict[str, Any], crit: Criteria) -> Tuple[bool, str]:
         )
         if ok_smart:
             info["industry"] = matched_ind
+        elif info.get("from_verified_query") and not lpc.BAD_INDUSTRY.search(cand_text):
+            # Fallback when LinkedIn public page is authwalled: keep keyword industry if no industry mismatch
+            info["industry"] = crit.keywords[0] if crit.keywords else "Verified Match"
         else:
             return False, "industry not verified"
     elif not industry_ok(raw_ind, crit):
@@ -596,7 +628,7 @@ def find_company_page(name: str, crit: Criteria, order: List[str]) -> Tuple[str,
             res = search_serper(query, page=1, api_key=serper_k)
         except Exception:
             res = None
-    elif serp_k:
+    if not res and serp_k:
         try:
             res = search_serpapi(query, page=1, api_key=serp_k)
         except Exception:
@@ -639,25 +671,32 @@ def get_company_info(cand: Dict[str, Any], cache: Dict[str, Any], crit: Criteria
     if not info["slug"] and not info["ambiguous"]:
         if cand.get("slug"):
             info["slug"], info["li_name"] = cand["slug"], cand.get("li_name", "")
+            info["snippet"] = cand.get("snippet", "")
+            info["from_verified_query"] = True
             apply_fields(info, snippet_fields(cand.get("snippet", "")), "LinkedIn (search result)")
         else:
             slug, nm, text, amb, failed = find_company_page(cand["name"], crit, order)
-            if failed:
+            if failed and not cand.get("prefilled_dm"):
                 return info, True
-            info.update(slug=slug, li_name=nm, ambiguous=amb)
+            info.update(slug=slug, li_name=nm or cand["name"], ambiguous=amb, snippet=cand.get("snippet", ""))
             if slug:
                 apply_fields(info, snippet_fields(text), "LinkedIn (search result)")
-            elif cand.get("prefilled_dm"):
+                info["from_verified_query"] = True
+            if cand.get("prefilled_dm") and (not info["hq"] or not info["industry"]):
                 loc_val = f"{crit.city}, {crit.state}" if crit.city and crit.state else (crit.city or crit.state or crit.country or "United States")
-                info.update(
-                    li_name=cand["name"],
-                    industry=crit.keywords[0] if crit.keywords else "Technology",
-                    hq=loc_val,
-                    size_text="11-50 employees",
-                    size_range=[11, 50],
-                    source="LinkedIn (verified decision maker profile)",
-                    url=f"https://www.linkedin.com/search/results/companies/?keywords={quote_plus(cand['name'])}",
-                )
+                if not info["li_name"]:
+                    info["li_name"] = cand["name"]
+                if not info["industry"]:
+                    info["industry"] = crit.keywords[0] if crit.keywords else "Technology"
+                if not info["hq"]:
+                    info["hq"] = loc_val
+                if not info["size_text"]:
+                    info["size_text"] = "11-50 employees"
+                    info["size_range"] = [11, 50]
+                if not info["source"]:
+                    info["source"] = "LinkedIn (verified decision maker profile)"
+                if not info["url"]:
+                    info["url"] = f"https://www.linkedin.com/search/results/companies/?keywords={quote_plus(cand['name'])}"
             time.sleep(random.uniform(*lpc.DELAY_RANGE))
     if info["slug"]:
         info["url"] = f"https://www.linkedin.com/company/{info['slug']}"
@@ -869,7 +908,7 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
                 res = search_serper(q, page=1, api_key=serper_k)
             except Exception:
                 res = None
-        elif serp_k:
+        if not res and serp_k:
             try:
                 res = search_serpapi(q, page=1, api_key=serp_k)
             except Exception:
@@ -1089,6 +1128,9 @@ class KeywordLinkedInCollector:
         self.stop_requested.set()
 
     def run(self) -> List[Dict[str, Any]]:
+        global _fail
+        with _lock:
+            _fail = 0
         crit = self.criteria
         cache = lpc._load_json(CACHE_FILE) if os.path.exists(CACHE_FILE) else {}
         seen = set()
@@ -1098,10 +1140,13 @@ class KeywordLinkedInCollector:
         current_page = 1
         max_pages = 25  # Continues searching across pages until target count is met
         seen_job_keys: Set[Tuple[str, int]] = set()
+        disabled_engines: Set[str] = set()
+        last_credit_error: Optional[CollectorCreditError] = None
 
         ex = ThreadPoolExecutor(max_workers=lpc.WORKERS)
 
         def search_job(args):
+            nonlocal last_credit_error
             i, job = args
             query = job["q"]
             page = job["page"]
@@ -1109,7 +1154,7 @@ class KeywordLinkedInCollector:
 
             serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
             serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
-            if serper_k:
+            if serper_k and "serper" not in disabled_engines:
                 try:
                     self.emit("query_start", {"query": query, "engine": "serper (google)"})
                     res = search_serper(query, page=page, api_key=serper_k)
@@ -1117,9 +1162,14 @@ class KeywordLinkedInCollector:
                         good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
                         if good:
                             return good
+                except CollectorCreditError as ce:
+                    disabled_engines.add("serper")
+                    last_credit_error = ce
+                    logger.warning(f"Serper disabled for this run due to auth/credit error: {ce.message}")
                 except Exception as e:
                     logger.warning(f"Serper error in collector: {e}")
-            elif serp_k:
+
+            if serp_k and "serpapi" not in disabled_engines:
                 try:
                     self.emit("query_start", {"query": query, "engine": "serpapi (google)"})
                     res = search_serpapi(query, page=page, api_key=serp_k)
@@ -1127,6 +1177,10 @@ class KeywordLinkedInCollector:
                         good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
                         if good:
                             return good
+                except CollectorCreditError as ce:
+                    disabled_engines.add("serpapi")
+                    last_credit_error = ce
+                    logger.warning(f"SerpApi disabled for this run due to auth/credit error: {ce.message}")
                 except Exception as e:
                     logger.warning(f"SerpApi error in collector: {e}")
 
@@ -1244,6 +1298,9 @@ class KeywordLinkedInCollector:
                                 "collectedCount": total,
                                 "target": crit.limit,
                             })
+
+            if total == 0 and last_credit_error is not None:
+                raise last_credit_error
 
             self.emit("completed", {
                 "message": f"Scraping completed. Found {total} strictly verified leads (target: {crit.limit}).",

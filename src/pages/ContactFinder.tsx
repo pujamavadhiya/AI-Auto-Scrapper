@@ -584,7 +584,9 @@ export const ContactFinder: React.FC = () => {
 
     // Identify remaining pending/unenriched records to resume exactly where stopped
     const remaining = records.filter(
-      (r) => !r.email && !r.phone && r.enrichmentStatus !== 'enriched'
+      (r) =>
+        r.enrichmentStatus === 'out_of_credits' ||
+        (!r.email && !r.phone && r.enrichmentStatus !== 'enriched')
     );
 
     if (remaining.length === 0) {
