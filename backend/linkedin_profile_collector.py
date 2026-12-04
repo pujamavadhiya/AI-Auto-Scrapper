@@ -32,7 +32,9 @@ from bs4 import BeautifulSoup
 
 try:
     from ddgs import DDGS
+    _HAS_DDGS_V9 = True
 except ImportError:  # older package name
+    _HAS_DDGS_V9 = False
     try:
         from duckduckgo_search import DDGS
     except ImportError:
@@ -161,13 +163,14 @@ def search_bing(query, page):
     last = None
     for attempt in range(2):
         try:
-            r = _bing.get(url, headers=headers, timeout=30)
+            r = _bing.get(url, headers=headers, timeout=12)
             break
-        except requests.exceptions.ConnectionError as e:   # Bing resets the connection when it dislikes us
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:   # Bing resets/times out when it dislikes cloud IPs
             last = e
-            time.sleep(random.uniform(4, 8))
+            if attempt == 0:
+                time.sleep(random.uniform(1.0, 2.0))
     else:
-        raise Blocked(f'bing connection reset ({str(last)[:40]})')
+        raise Blocked(f'bing connection error ({str(last)[:40]})')
     if r.status_code in (403, 429) or 'captcha' in r.text.lower()[:5000]:
         raise Blocked(f'bing {r.status_code}')
     r.raise_for_status()
@@ -182,6 +185,8 @@ ENGINES = ['yahoo', 'bing', 'ddg']   # tried in rotation; falls back if one is b
 def search_yahoo(query, page):
     if DDGS is None:
         raise Blocked('ddgs not installed (pip install ddgs)')
+    if not _HAS_DDGS_V9:
+        raise Blocked('yahoo backend requires ddgs>=9.0.0')
     try:
         clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
         d = DDGS(timeout=8)
@@ -199,15 +204,24 @@ def search_ddg(query, page):
     try:
         clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
         res = []
-        for backend_name in ('duckduckgo',):
+        backends = ('duckduckgo', 'google') if _HAS_DDGS_V9 else ('html', 'lite')
+        last_err = None
+        for backend_name in backends:
             try:
-                d = DDGS(timeout=6)
+                d = DDGS(timeout=8)
                 res = list(d.text(clean_q, backend=backend_name, max_results=10))
                 if res:
                     break
-            except Exception:
+            except Exception as be:
+                if 'No results found' in str(be):
+                    return []
+                last_err = be
                 continue
+        if not res and last_err is not None:
+            raise Blocked(f'ddg: {last_err}')
         return [{'title': x.get('title', ''), 'url': x.get('href', ''), 'snippet': x.get('body', '')} for x in res or []]
+    except Blocked:
+        raise
     except Exception as e:
         if 'No results found' in str(e):
             return []

@@ -874,7 +874,7 @@ def eval_dm(r: Dict[str, str], names: List[str], crit: Criteria, generic: bool) 
     }
 
 
-def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, idx: int) -> Tuple[List[Dict[str, Any]], bool]:
+def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, idx: int, disabled_engines: Optional[Set[str]] = None) -> Tuple[List[Dict[str, Any]], bool]:
     """-> (list of DMs best-first, retry_later)"""
     names = [n for n in (cand_name, info.get("li_name")) if n]
     disp = display_company(cand_name)
@@ -903,14 +903,22 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
 
     for q in queries:
         res = None
-        if serper_k:
+        if serper_k and (not disabled_engines or "serper" not in disabled_engines):
             try:
                 res = search_serper(q, page=1, api_key=serper_k)
+            except CollectorCreditError:
+                if disabled_engines is not None:
+                    disabled_engines.add("serper")
+                res = None
             except Exception:
                 res = None
-        if not res and serp_k:
+        if not res and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
             try:
                 res = search_serpapi(q, page=1, api_key=serp_k)
+            except CollectorCreditError:
+                if disabled_engines is not None:
+                    disabled_engines.add("serpapi")
+                res = None
             except Exception:
                 res = None
         if not res:
@@ -1194,6 +1202,7 @@ class KeywordLinkedInCollector:
             return res
 
         try:
+            empty_pages = 0
             while total < crit.limit and not self.stop_requested.is_set() and current_page <= max_pages:
                 jobs = generate_jobs_for_page(crit, current_page, seen_job_keys)
                 current_page += 1
@@ -1205,6 +1214,7 @@ class KeywordLinkedInCollector:
                     "engine": "bing",
                 })
 
+                page_found_cands = 0
                 for start in range(0, len(jobs), lpc.WORKERS * 2):
                     if total >= crit.limit or self.stop_requested.is_set():
                         break
@@ -1219,6 +1229,7 @@ class KeywordLinkedInCollector:
                             if k not in seen:
                                 seen.add(k)
                                 cands.append(c)
+                    page_found_cands += len(cands)
 
                     for s in range(0, len(cands), lpc.WORKERS * 4):
                         if total >= crit.limit or self.stop_requested.is_set():
@@ -1251,7 +1262,7 @@ class KeywordLinkedInCollector:
                                 return ent["dm"], False
                             if c.get("prefilled_dm"):
                                 return [c["prefilled_dm"]], False
-                            return find_decision_makers(c["name"], info, crit, i)
+                            return find_decision_makers(c["name"], info, crit, i, disabled_engines=disabled_engines)
 
                         dms = list(ex.map(dm_task, list(enumerate(passed))))
                         for (c, info), (dm, retry) in zip(passed, dms):
@@ -1298,6 +1309,14 @@ class KeywordLinkedInCollector:
                                 "collectedCount": total,
                                 "target": crit.limit,
                             })
+
+                if page_found_cands == 0:
+                    empty_pages += 1
+                    if total == 0 and len(seen) == 0 and empty_pages >= 4:
+                        logger.warning("Stopping early: 4 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
+                        break
+                else:
+                    empty_pages = 0
 
             if total == 0 and last_credit_error is not None:
                 raise last_credit_error
