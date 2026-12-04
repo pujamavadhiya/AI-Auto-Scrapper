@@ -463,7 +463,7 @@ class SerpApiClient:
                     results: list = []
                 elif err:
                     if any(x in low for x in ("invalid api key", "run out of searches", "out of searches",
-                                              "account", "plan", "credit", "quota", "fair usage", "limit", "exhaust", "expired")) or resp.status_code in (401, 402, 403, 429):
+                                              "account", "plan", "credit", "quota", "fair usage")) or resp.status_code in (401, 402, 403, 429):
                         raise FatalSerpError(err or f"HTTP {resp.status_code}: out of credits or quota")
                     raise RuntimeError(err)
                 elif resp.status_code in (401, 402, 403, 429):

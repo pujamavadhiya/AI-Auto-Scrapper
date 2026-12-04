@@ -19,7 +19,6 @@ export interface EnrichmentRecord {
   country?: string;
   city?: string;
   industry?: string;
-  companySize?: string;
 
   // Enriched contact info
   email?: string;
@@ -82,16 +81,12 @@ export interface ResearchConfig {
   geminiModel?: string;
   openAiApiKey?: string;
   openAiModel?: string;
-  decisionMakerEngine?: 'serpapi' | 'serper' | 'wizleads' | 'waterfall';
+  decisionMakerEngine?: 'serpapi' | 'serper';
   serperApiKey?: string;
   serperKey?: string;
   serpApiKey?: string;
   serpapiKey?: string;
   leadoceanApiKey?: string;
-  wizleadsApiKey?: string;
-  contactProvider?: 'waterfall' | 'wizleads' | 'leadocean';
-  linkedinEngine?: 'serpapi' | 'wizleads' | 'waterfall';
-  websiteEngine?: 'waterfall' | 'wizleads' | 'gemini';
   apiKey?: string;
 }
 
@@ -162,9 +157,7 @@ export interface AppSettings {
   openAiModel?: string;
   serpApiKey?: string;
   serperApiKey?: string;
-  wizleadsApiKey?: string;
-  defaultDecisionMakerEngine?: 'serpapi' | 'serper' | 'wizleads' | 'waterfall';
-  defaultContactProvider?: 'waterfall' | 'wizleads' | 'leadocean';
+  defaultDecisionMakerEngine?: 'serpapi' | 'serper';
   leadoceanApiKey?: string;
   leadoceanEndpoint?: string;
 }

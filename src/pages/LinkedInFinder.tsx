@@ -57,11 +57,7 @@ export const LinkedInFinder: React.FC = () => {
     isOnline: boolean;
     hasKey: boolean;
     keyPreview: string;
-    hasWizLeadsKey?: boolean;
-    wizleadsKeyPreview?: string;
-  }>({ isOnline: false, hasKey: false, keyPreview: 'checking', hasWizLeadsKey: false, wizleadsKeyPreview: 'checking' });
-
-  const [selectedEngine, setSelectedEngine] = useState<'waterfall' | 'serpapi' | 'wizleads'>('waterfall');
+  }>({ isOnline: false, hasKey: false, keyPreview: 'checking' });
 
   // Unit Test Modal State
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
@@ -173,16 +169,12 @@ export const LinkedInFinder: React.FC = () => {
     abortControllerRef.current = new AbortController();
 
     const activeSettings = storageService.getSettings();
-    const isWlOverride = overrideKey && outOfCredits?.provider === 'wizleads';
-    const effectiveKey = (!isWlOverride ? overrideKey?.trim() : '') || config.serpApiKey || activeSettings?.serpApiKey;
-    const effectiveWlKey = (isWlOverride ? overrideKey?.trim() : '') || config.wizleadsApiKey || activeSettings?.wizleadsApiKey;
+    const effectiveKey = overrideKey?.trim() || config.serpApiKey || activeSettings?.serpApiKey;
 
     const enrichmentConfig: ResearchConfig = {
       ...config,
-      linkedinEngine: selectedEngine,
       serpApiKey: effectiveKey,
       serpapiKey: effectiveKey,
-      wizleadsApiKey: effectiveWlKey,
     };
 
     try {
@@ -225,11 +217,10 @@ export const LinkedInFinder: React.FC = () => {
           stageMessage: 'Search cancelled by user.',
         }));
       } else if (err.outOfCredits) {
-        const failProv = err.provider === 'wizleads' ? 'wizleads' : 'serpapi';
         setOutOfCredits({
           active: true,
-          provider: failProv,
-          message: err.message || `${failProv === 'wizleads' ? 'WizLeads' : 'SerpAPI'} key is out of search credits. All verified records have been preserved.`,
+          provider: 'serpapi',
+          message: err.message || 'SerpAPI key is out of search credits. All verified records have been preserved.',
         });
 
         if (err.partialResults && Array.isArray(err.partialResults)) {
@@ -252,36 +243,24 @@ export const LinkedInFinder: React.FC = () => {
   };
 
   const handleResumeEnrichment = async (newKey?: string) => {
-    const prov = outOfCredits?.provider === 'wizleads' ? 'wizleads' : 'serpapi';
     let cleanKey = newKey?.trim() || '';
 
     if (cleanKey) {
       try {
-        if (prov === 'wizleads') {
-          await updateKeys({ wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey });
-          storageService.saveSettings({ wizleadsApiKey: cleanKey });
-          setConfig((prev) => ({ ...prev, wizleadsApiKey: cleanKey }));
-          setBackendHealth((prev) => ({
-            ...prev,
-            hasWizLeadsKey: true,
-            wizleadsKeyPreview: cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4),
-          }));
-        } else {
-          await updateKeys({ serpapi_key: cleanKey, serpapiKey: cleanKey });
-          storageService.saveSettings({ serpApiKey: cleanKey });
-          setConfig((prev) => ({ ...prev, serpApiKey: cleanKey, serpapiKey: cleanKey }));
-          setBackendHealth((prev) => ({
-            ...prev,
-            hasKey: true,
-            keyPreview: cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4),
-          }));
-        }
+        await updateKeys({ serpapi_key: cleanKey, serpapiKey: cleanKey });
+        storageService.saveSettings({ serpApiKey: cleanKey });
+        setConfig((prev) => ({ ...prev, serpApiKey: cleanKey, serpapiKey: cleanKey }));
+        setBackendHealth((prev) => ({
+          ...prev,
+          hasKey: true,
+          keyPreview: cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4),
+        }));
       } catch (e) {
-        console.warn('Failed to update key:', e);
+        console.warn('Failed to update SerpApi key:', e);
       }
     } else {
       const activeSettings = storageService.getSettings();
-      cleanKey = (prov === 'wizleads' ? activeSettings?.wizleadsApiKey : activeSettings?.serpApiKey) || '';
+      cleanKey = activeSettings?.serpApiKey || '';
     }
 
     setOutOfCredits(null);
@@ -402,44 +381,17 @@ export const LinkedInFinder: React.FC = () => {
             <Linkedin className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
               <h3 className="text-sm font-bold tracking-tight">LinkedIn Decision-Maker Engine</h3>
               {backendHealth.hasKey ? (
                 <Badge variant="success" size="sm" className="bg-emerald-500/20 text-emerald-300 border-emerald-400/30 text-[10px]">
-                  ● SerpAPI ({backendHealth.keyPreview})
+                  ● SerpAPI Key Active ({backendHealth.keyPreview})
                 </Badge>
               ) : (
                 <Badge variant="warning" size="sm" className="bg-amber-500/20 text-amber-300 border-amber-400/30 text-[10px]">
-                  SerpAPI Missing
+                  SERPAPI_KEY in .env required for live Google search
                 </Badge>
               )}
-              {backendHealth.hasWizLeadsKey && (
-                <Badge variant="success" size="sm" className="bg-violet-500/20 text-violet-200 border-violet-400/30 text-[10px]">
-                  ● WizLeads ({backendHealth.wizleadsKeyPreview})
-                </Badge>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-              {(
-                [
-                  { id: 'waterfall', label: 'Auto Waterfall (SerpAPI + WizLeads)' },
-                  { id: 'serpapi', label: 'SerpAPI Only' },
-                  { id: 'wizleads', label: 'WizLeads AI Only' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSelectedEngine(opt.id)}
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-all ${
-                    selectedEngine === opt.id
-                      ? 'bg-violet-600 text-white border-violet-400'
-                      : 'bg-white/10 text-blue-100 border-white/15 hover:bg-white/20'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
             </div>
             <p className="text-xs text-blue-200/80 mt-0.5">
               Rule: <strong>Precision over recall</strong>. URLs are written only when search results show verified evidence; otherwise cells stay blank.
@@ -589,7 +541,7 @@ export const LinkedInFinder: React.FC = () => {
       {/* Out of Credits Alert Banner */}
       {outOfCredits?.active && (
         <OutOfCreditsBanner
-          providerName={outOfCredits.provider === 'wizleads' ? 'WizLeads' : 'SerpApi'}
+          providerName="SerpApi"
           message={outOfCredits.message}
           onSaveAndResume={(newKey) => handleResumeEnrichment(newKey)}
           onResume={() => handleResumeEnrichment()}

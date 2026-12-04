@@ -37,12 +37,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-try:
-    from wizleads_client import WizLeadsClient, WizLeadsCreditError, normalize_wizleads_profile_row
-except ImportError:
-    WizLeadsClient = None  # type: ignore
-    WizLeadsCreditError = Exception  # type: ignore
-    normalize_wizleads_profile_row = None  # type: ignore
 
 try:
     from dotenv import load_dotenv
@@ -336,13 +330,13 @@ def serper_search(query: str, api_key: str, num: int = 10, retries: int = 2) -> 
                 _SERPER_CACHE[cache_key] = results
                 return results
             low_text = r.text.lower()
-            if (r.status_code == 400 and any(k in low_text for k in ("credit", "not enough", "exceed", "limit", "exhaust", "balance", "plan"))) or r.status_code == 402:
+            if (r.status_code == 400 and ("credit" in low_text or "not enough" in low_text)) or r.status_code == 402:
                 logger.error("Serper: out of credits.")
                 raise CreditLimitError("serper", f"Serper.dev is out of credits (HTTP {r.status_code}): {r.text[:120]}")
             if r.status_code in (401, 403) or "unauthorized" in low_text or "invalid api key" in low_text or "not valid" in low_text:
                 logger.error(f"Serper auth error (HTTP {r.status_code}). Check SERPER_API_KEY.")
                 raise CreditLimitError("serper", f"Serper auth error (HTTP {r.status_code}): {r.text[:120]}")
-            if r.status_code == 429 or any(k in low_text for k in ("credit", "quota", "rate limit", "exceed", "exhaust")):
+            if r.status_code == 429 or any(k in low_text for k in ("credit", "quota", "rate limit")):
                 logger.error(f"Serper quota/credit error (HTTP {r.status_code}): {r.text[:120]}")
                 raise CreditLimitError("serper", f"Serper.dev credit or rate limit exceeded (HTTP {r.status_code}): {r.text[:120]}")
             logger.warning(f"    Serper HTTP {r.status_code} (attempt {attempt + 1})")
@@ -477,123 +471,6 @@ def find_decision_maker_serper(
     return top
 
 
-def find_decision_maker_wizleads(
-    company: str,
-    website: str = "",
-    company_li: str = "",
-    api_key: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    Finds the top decision maker for a company using WizLeads AI Search + Company LinkedIn resolution.
-    Returns dict(name, title, url, confidence, company_linkedin, company_website, email, phone) or None.
-    """
-    if WizLeadsClient is None:
-        return None
-    key = (api_key or os.environ.get("WIZLEADS_API_KEY", "")).strip()
-    if not key:
-        raise CreditLimitError("wizleads", "WizLeads API key is missing or unconfigured.")
-
-    client = WizLeadsClient(api_key=key)
-    resolved_company_li = company_li
-    resolved_website = website
-    company_id: Optional[str] = None
-
-    try:
-        # 1. If a company LinkedIn URL is given, enrich/resolve numeric company ID first (high precision!)
-        if company_li and "linkedin.com" in company_li.lower():
-            m_num = re.search(r"linkedin\.com/(?:company|sales/company)/(\d+)", company_li, re.I)
-            if m_num:
-                company_id = m_num.group(1)
-            else:
-                try:
-                    cid_info = client.get_company_linkedin_id(company_li)
-                    if cid_info and cid_info.get("id"):
-                        company_id = str(int(cid_info["id"])) if isinstance(cid_info["id"], (int, float)) else str(cid_info["id"])
-                except WizLeadsCreditError:
-                    raise
-                except Exception:
-                    pass
-
-            # Also try enriching company metadata for website if missing
-            if not resolved_website:
-                try:
-                    comp_data = client.enrich_company([company_li])
-                    if comp_data and isinstance(comp_data, list):
-                        c0 = comp_data[0] or {}
-                        if c0.get("website") and not resolved_website:
-                            resolved_website = str(c0["website"]).strip()
-                        if c0.get("page") and not resolved_company_li:
-                            resolved_company_li = str(c0["page"]).strip()
-                        if c0.get("id") and not company_id:
-                            company_id = str(c0["id"])
-                except WizLeadsCreditError:
-                    raise
-                except Exception:
-                    pass
-
-        # 2. Build precision prompt for WizLeads AI Search
-        if company_id:
-            prompt = (
-                f"Decision makers (Owner, Founder, Co-Founder, CEO, President, Managing Director, VP) "
-                f"at company ID {company_id}"
-            )
-        else:
-            site_hint = f" (website {website})" if website else ""
-            prompt = (
-                f'CEO, Founder, Co-Founder, Owner, President, Managing Director or Head of leadership '
-                f'currently working at "{company}"{site_hint}'
-            )
-
-        view = client.ai_search(prompt=prompt, title=f"DM: {company[:50]}", max_wait=65)
-        results_list = view.get("results") or []
-        if not results_list:
-            return None
-        latest_run = results_list[-1] or {}
-        preview_rows = latest_run.get("preview") or []
-        if not preview_rows:
-            return None
-
-        best: Optional[Dict[str, Any]] = None
-        for raw in preview_rows:
-            norm_row = normalize_wizleads_profile_row(raw) if normalize_wizleads_profile_row else raw
-            name = norm_row.get("Full name") or ""
-            title = norm_row.get("Title") or ""
-            li_url = norm_row.get("Profile URL") or ""
-            row_comp = norm_row.get("Company name") or ""
-            if not name or not li_url:
-                continue
-
-            # Score by company match & executive title rank
-            match_score = company_match(f"{row_comp} {title}", company, resolved_company_li, resolved_website)
-            if company_id:
-                match_score = max(match_score, 0.9)
-            rank = title_rank(title)
-            if rank is None:
-                rank = 99
-            conf = "high" if (match_score >= 0.8 and rank <= 10) else ("medium" if match_score >= 0.4 else "low")
-            if conf == "low" and not company_id:
-                continue
-
-            cand = {
-                "name": name,
-                "title": title or "Executive",
-                "url": li_url,
-                "confidence": conf if conf in ("high", "medium") else "medium",
-                "rank": rank,
-                "match": match_score,
-                "company_linkedin": norm_row.get("Company LinkedIn URL") or resolved_company_li,
-                "company_website": norm_row.get("Company website") or resolved_website,
-                "email": norm_row.get("Email") or "",
-                "phone": "",
-            }
-            if best is None or (cand["rank"], -cand["match"]) < (best["rank"], -best["match"]):
-                best = cand
-
-        return best
-    except WizLeadsCreditError as wce:
-        raise CreditLimitError("wizleads", wce.message)
-
-
 def find_decision_maker(
     company: str,
     website: str = "",
@@ -603,18 +480,10 @@ def find_decision_maker(
     engine: str = "serpapi",
 ) -> Optional[Dict[str, Any]]:
     """
-    Unified entry point supporting 'serpapi', 'serper', and 'wizleads'.
+    Unified entry point supporting both 'serpapi' and 'serper'.
     Outputs identical dict(name, title, url, confidence).
     """
-    eng = (engine or "").lower()
-    if eng == "wizleads":
-        return find_decision_maker_wizleads(
-            company=company,
-            website=website,
-            company_li=company_li,
-            api_key=api_key,
-        )
-    if eng == "serper":
+    if (engine or "").lower() == "serper":
         return find_decision_maker_serper(
             company=company,
             website=website,
@@ -668,12 +537,10 @@ class DecisionMakerFinder:
         self,
         serpapi_key: Optional[str] = None,
         serper_key: Optional[str] = None,
-        wizleads_key: Optional[str] = None,
         engine: str = "serpapi",
     ):
         self.serpapi_key = (serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
         self.serper_key = (serper_key or os.environ.get("SERPER_API_KEY", "")).strip()
-        self.wizleads_key = (wizleads_key or os.environ.get("WIZLEADS_API_KEY", "")).strip()
         self.engine = (engine or "serpapi").lower().strip()
 
     def find_decision_maker(
@@ -705,60 +572,25 @@ class DecisionMakerFinder:
                 error_message="Company name or LinkedIn URL is required.",
             )
 
-        dm: Optional[Dict[str, Any]] = None
-        engine_label = "SerpApi"
         try:
-            if active_engine == "waterfall":
-                # Waterfall: try configured engines in sequence (Serper/SerpApi -> WizLeads, or WizLeads -> SerpApi/Serper)
-                errors: List[CreditLimitError] = []
-                tried_any = False
-                for sub_eng in ("serper", "serpapi", "wizleads"):
-                    k = (
-                        self.serper_key if sub_eng == "serper"
-                        else (self.serpapi_key if sub_eng == "serpapi" else self.wizleads_key)
-                    )
-                    if not k:
-                        continue
-                    tried_any = True
-                    try:
-                        if sub_eng == "serper":
-                            dm = find_decision_maker_serper(comp, web, li, k)
-                            engine_label = "Serper API (Waterfall)"
-                        elif sub_eng == "serpapi":
-                            dm = find_decision_maker_serpapi(comp, web, li, k, max_queries)
-                            engine_label = "SerpApi (Waterfall)"
-                        else:
-                            dm = find_decision_maker_wizleads(comp, web, li, k)
-                            engine_label = "WizLeads API (Waterfall)"
-                        if dm:
-                            break
-                    except CreditLimitError as sub_ce:
-                        errors.append(sub_ce)
-                        continue
-                if not tried_any:
+            if active_engine == "serper":
+                key = (api_key or self.serper_key or os.environ.get("SERPER_API_KEY", "")).strip()
+                if not key:
                     return DecisionMakerResult(
                         company_name=comp,
                         status="error",
-                        error_message="No API key configured for Waterfall (configure SerpApi, Serper, or WizLeads in Settings).",
+                        error_message="SERPER_API_KEY is missing. Please configure SERPER_API_KEY in Settings or .env.",
                     )
-                if not dm and errors:
-                    raise errors[-1]
-            elif active_engine == "wizleads":
-                key = (api_key or self.wizleads_key or os.environ.get("WIZLEADS_API_KEY", "")).strip()
-                if not key:
-                    raise CreditLimitError("wizleads", "WIZLEADS_API_KEY is missing. Please configure WizLeads API key.")
-                dm = find_decision_maker_wizleads(comp, web, li, key)
-                engine_label = "WizLeads API"
-            elif active_engine == "serper":
-                key = (api_key or self.serper_key or os.environ.get("SERPER_API_KEY", "")).strip()
-                if not key:
-                    raise CreditLimitError("serper", "SERPER_API_KEY is missing. Please configure SERPER_API_KEY.")
                 dm = find_decision_maker_serper(comp, web, li, key)
                 engine_label = "Serper API"
             else:
                 key = (api_key or self.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
                 if not key:
-                    raise CreditLimitError("serpapi", "SERPAPI_KEY is missing. Please configure SERPAPI_KEY.")
+                    return DecisionMakerResult(
+                        company_name=comp,
+                        status="error",
+                        error_message="SERPAPI_KEY is missing. Please configure SERPAPI_KEY in Settings or .env.",
+                    )
                 dm = find_decision_maker_serpapi(comp, web, li, key, max_queries)
                 engine_label = "SerpApi"
         except CreditLimitError as ce:
@@ -779,7 +611,7 @@ class DecisionMakerFinder:
                 company_linkedin_url=li,
                 confidence="none",
                 confidence_score=0,
-                evidence=f"No verified decision maker match found via {engine_label}.",
+                evidence=f"No verified decision maker match found on Google/LinkedIn via {engine_label}.",
                 status="not_found",
             )
 
@@ -788,8 +620,8 @@ class DecisionMakerFinder:
 
         return DecisionMakerResult(
             company_name=comp,
-            company_website=dm.get("company_website") or web,
-            company_linkedin_url=dm.get("company_linkedin") or li,
+            company_website=web,
+            company_linkedin_url=li,
             decision_maker_name=dm.get("name", ""),
             position=dm.get("title", ""),
             personal_linkedin_url=dm.get("url", ""),

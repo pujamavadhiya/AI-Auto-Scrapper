@@ -6,14 +6,14 @@ import { storageService } from '../storageService';
 export class ContactFinderAdapter implements IResearchAdapter {
   readonly metadata: ModuleMetadata = {
     id: 'contact-finder',
-    name: 'Decision Maker Email & Phone Finder (WizLeads + LeadOcean)',
+    name: 'Decision Maker Email & Phone Finder (LeadOcean)',
     description:
-      'Extracts verified work/personal emails via WizLeads API and direct phone numbers + backup emails via LeadOcean API.',
-    badge: 'WizLeads Email + LeadOcean',
+      'Extracts verified direct email addresses and phone numbers for decision makers using the LeadOcean API.',
+    badge: 'LeadOcean API',
     category: 'Direct Outreach',
     inputRequirements: ['Company Name / Domain', 'Decision Maker Name', 'Decision Maker LinkedIn URL'],
-    outputFields: ['Email', 'Phone', 'Enrich Status', 'Enrich Source', 'Confidence Score'],
-    integrationNote: 'WizLeads finds verified Email IDs only; LeadOcean handles Phone Numbers and backup Emails.',
+    outputFields: ['Email', 'Phone', 'Enrich Status', 'Deliverability Status', 'Confidence Score'],
+    integrationNote: 'Connects to your LeadOcean API configured via leadocean_config.json or LEADOCEAN_API_KEY in .env.',
   };
 
   async enrichSingle(record: EnrichmentRecord, config?: ResearchConfig): Promise<EnrichmentRecord> {
@@ -24,12 +24,6 @@ export class ContactFinderAdapter implements IResearchAdapter {
       storageService.getSettings()?.leadoceanApiKey ||
       ''
     ).trim();
-    const effectiveWlKey = (
-      config?.wizleadsApiKey ||
-      storageService.getSettings()?.wizleadsApiKey ||
-      ''
-    ).trim();
-    const provider = config?.contactProvider || storageService.getSettings()?.defaultContactProvider || 'waterfall';
 
     const payloadRecord = {
       ...record,
@@ -45,9 +39,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           records: [payloadRecord],
-          provider,
           apiKey: effectiveKey || undefined,
-          wizleadsApiKey: effectiveWlKey || undefined,
           delay: 0,
           overwrite: true,
         }),
@@ -115,13 +107,6 @@ export class ContactFinderAdapter implements IResearchAdapter {
       storageService.getSettings()?.leadoceanApiKey ||
       ''
     ).trim();
-    const effectiveWlKey = (
-      config.wizleadsApiKey ||
-      storageService.getSettings()?.wizleadsApiKey ||
-      ''
-    ).trim();
-    const provider = config.contactProvider || storageService.getSettings()?.defaultContactProvider || 'waterfall';
-    const providerLabel = provider === 'wizleads' ? 'WizLeads' : provider === 'leadocean' ? 'LeadOcean' : 'WizLeads + LeadOcean';
 
     // Process 1 lead at a time for true real-time streaming updates into the UI
     const chunkSize = 1;
@@ -150,7 +135,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
         totalCount,
         percentage: Math.round((i / totalCount) * 100),
         status: 'running',
-        stageMessage: `Querying ${providerLabel} API for ${currentItemName}...`,
+        stageMessage: `Querying LeadOcean API for ${currentItemName}...`,
         currentItemName,
         leadsFound: enrichedList.filter((r) => r.enrichmentStatus === 'enriched' || r.email || r.phone).length,
         leadsProcessed: i,
@@ -208,9 +193,7 @@ export class ContactFinderAdapter implements IResearchAdapter {
           }),
           body: JSON.stringify({
             records: payloadRecords,
-            provider,
             apiKey: effectiveKey || undefined,
-            wizleadsApiKey: effectiveWlKey || undefined,
             delay: 0.2,
             overwrite: true,
           }),
@@ -230,13 +213,6 @@ export class ContactFinderAdapter implements IResearchAdapter {
           ) {
             const creditErr: any = new Error(errMsg || 'Key is invalid or out of credits');
             creditErr.outOfCredits = true;
-            creditErr.provider =
-              errData.provider ||
-              (errMsg.toLowerCase().includes('wizleads')
-                ? 'wizleads'
-                : provider === 'wizleads'
-                ? 'wizleads'
-                : 'leadocean');
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }
@@ -293,13 +269,12 @@ export class ContactFinderAdapter implements IResearchAdapter {
           const creditErr: any = new Error(data.message || 'Key is out of credits');
           creditErr.outOfCredits = isOutOfCredits;
           creditErr.isIpBlocked = isAuthBlocked;
-          creditErr.provider = data.provider || provider;
           creditErr.partialResults = enrichedList;
           throw creditErr;
         }
       } catch (err: any) {
         if (err.name === 'AbortError') throw err;
-        if (err.outOfCredits || err.isIpBlocked) throw err;
+        if (err.outOfCredits) throw err;
 
         console.error('LeadOcean chunk error:', err);
         // Fallback gracefully for chunk records

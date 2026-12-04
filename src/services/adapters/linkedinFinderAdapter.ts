@@ -114,13 +114,7 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
   /**
    * Check if backend API server is online and whether SERPAPI_KEY is configured in .env
    */
-  async checkBackendHealth(): Promise<{
-    isOnline: boolean;
-    hasKey: boolean;
-    keyPreview: string;
-    hasWizLeadsKey?: boolean;
-    wizleadsKeyPreview?: string;
-  }> {
+  async checkBackendHealth(): Promise<{ isOnline: boolean; hasKey: boolean; keyPreview: string }> {
     try {
       const apiBase = getApiBaseUrl();
       const res = await fetch(`${apiBase}/api/health`, {
@@ -132,8 +126,6 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
         isOnline: true,
         hasKey: Boolean(data.hasSerpApiKey),
         keyPreview: data.keyPreview || 'missing',
-        hasWizLeadsKey: Boolean(data.hasWizLeadsKey),
-        wizleadsKeyPreview: data.wizleadsKeyPreview || 'missing',
       };
     } catch {
       return { isOnline: false, hasKey: false, keyPreview: 'offline' };
@@ -317,13 +309,11 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
 
     const activeSettings = storageService.getSettings();
     const effectiveKey = (config.serpApiKey || config.serpapiKey || activeSettings?.serpApiKey || '').trim();
-    const effectiveWlKey = (config.wizleadsApiKey || activeSettings?.wizleadsApiKey || '').trim();
-    const engine = config.linkedinEngine || 'waterfall';
 
-    // Check if backend with SERPAPI_KEY or WIZLEADS_API_KEY is available
+    // Check if backend with SERPAPI_KEY is available
     const health = await this.checkBackendHealth();
 
-    if (health.isOnline && (health.hasKey || health.hasWizLeadsKey || Boolean(effectiveKey) || Boolean(effectiveWlKey))) {
+    if (health.isOnline && (health.hasKey || Boolean(effectiveKey))) {
       const apiBase = getApiBaseUrl();
 
       for (let i = 0; i < totalCount; i += chunkSize) {
@@ -344,15 +334,13 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
           onRecordEnriched(processingChunk[0]);
         }
 
-        const engLabel = engine === 'wizleads' ? 'WizLeads API' : engine === 'waterfall' ? 'SerpAPI + WizLeads' : 'SerpAPI';
-
         onProgress?.({
           isActive: true,
           currentIndex: i + 1,
           totalCount,
           percentage: Math.round(((i + 0.3) / totalCount) * 100),
           status: 'running',
-          stageMessage: `Verifying LinkedIn profile for "${displayName}" via ${engLabel}...`,
+          stageMessage: `Verifying LinkedIn profile for "${displayName}" via SerpAPI...`,
           currentItemName: displayName,
           leadsFound: enrichedList.filter((r) => r.linkedinUrl).length,
           leadsProcessed: i,
@@ -365,17 +353,13 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
             headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               records: chunk,
-              engine,
               serpapiKey: effectiveKey || undefined,
-              wizleadsApiKey: effectiveWlKey || undefined,
-              apiKey: (engine === 'wizleads' ? effectiveWlKey : effectiveKey) || undefined,
+              apiKey: effectiveKey || undefined,
               config: {
                 minConfidence: 'medium',
                 maxSearches: 3,
                 allowLocationConflict: false,
-                engine,
                 serpApiKey: effectiveKey || undefined,
-                wizleadsApiKey: effectiveWlKey || undefined,
               },
             }),
             signal,
@@ -390,12 +374,11 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
               errMsg.toLowerCase().includes('credit') ||
               errMsg.toLowerCase().includes('searches') ||
               errMsg.toLowerCase().includes('fatal serpapi error') ||
-              errMsg.toLowerCase().includes('serpapi_key is missing') ||
-              errMsg.toLowerCase().includes('wizleads')
+              errMsg.toLowerCase().includes('serpapi_key is missing')
             ) {
               const creditErr: any = new Error(errMsg);
               creditErr.outOfCredits = true;
-              creditErr.provider = errMsg.toLowerCase().includes('wizleads') ? 'wizleads' : 'serpapi';
+              creditErr.provider = 'serpapi';
               creditErr.partialResults = enrichedList;
               throw creditErr;
             }
@@ -411,7 +394,7 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
               return {
                 ...orig,
                 enrichmentStatus: 'out_of_credits' as const,
-                notes: enriched?.notes || 'Paused: API key is out of credits',
+                notes: enriched?.notes || 'Paused: SerpAPI key is out of credits',
               };
             });
             enrichedList.push(...pausedChunk);
@@ -420,9 +403,9 @@ export class LinkedInFinderAdapter implements IResearchAdapter {
               onRecordEnriched(pausedChunk[0]);
             }
 
-            const creditErr: any = new Error(data.message || 'API key is out of credits');
+            const creditErr: any = new Error(data.message || 'SerpAPI key is out of credits');
             creditErr.outOfCredits = true;
-            creditErr.provider = data.provider || engine;
+            creditErr.provider = 'serpapi';
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }

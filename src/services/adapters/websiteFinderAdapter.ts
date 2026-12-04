@@ -1,18 +1,17 @@
 import { IResearchAdapter, ModuleMetadata } from './baseAdapter';
 import { EnrichmentRecord, ResearchConfig, ResearchProgress } from '../../types';
 import { getApiBaseUrl, getAuthHeaders } from '../../config/api';
-import { storageService } from '../storageService';
 
 export class WebsiteFinderAdapter implements IResearchAdapter {
   readonly metadata: ModuleMetadata = {
     id: 'website-finder',
-    name: 'Company Website & Research Finder (WizLeads + Gemini)',
-    description: 'Finds canonical corporate websites, root domains, LinkedIn company pages, headcounts, headquarters, and founders via WizLeads, SerpApi/Serper, and Google Gemini.',
-    badge: 'Company Search & Domain Intel',
+    name: 'Company Website & Founder Finder',
+    description: 'Finds verified canonical corporate websites, root domains, company headquarters, and founders/key executives with Google Gemini AI.',
+    badge: 'Domain & Founder Intel',
     category: 'Firmographics',
-    inputRequirements: ['Company Name', 'Country / City or Company LinkedIn (optional)'],
-    outputFields: ['Canonical Website URL', 'Root Domain', 'Company LinkedIn', 'Founder / CEO Name', 'Industry', 'Confidence Score'],
-    integrationNote: 'Waterfall combines WizLeads Company Enrichment, SerpApi/Serper lookup, and Google Gemini AI.',
+    inputRequirements: ['Company Name', 'Country / City (optional for disambiguation)'],
+    outputFields: ['Canonical Website URL', 'Root Domain', 'Founder / CEO Name', 'Founder Title', 'Founder LinkedIn', 'Industry', 'Confidence Score'],
+    integrationNote: 'Live web intelligence powered by Google Gemini AI via POST /api/enrich/websites.',
   };
 
   async enrichSingle(record: EnrichmentRecord, config: ResearchConfig): Promise<EnrichmentRecord> {
@@ -70,18 +69,12 @@ export class WebsiteFinderAdapter implements IResearchAdapter {
       });
 
       try {
-        const activeSettings = storageService.getSettings();
-        const engine = config.websiteEngine || 'waterfall';
         const res = await fetch(`${apiBase}/api/enrich/websites`, {
           method: 'POST',
           headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             records: chunk,
-            engine,
-            geminiApiKey: config.geminiApiKey || activeSettings?.geminiApiKey || undefined,
-            wizleadsApiKey: config.wizleadsApiKey || activeSettings?.wizleadsApiKey || undefined,
-            serpapiKey: config.serpApiKey || config.serpapiKey || activeSettings?.serpApiKey || undefined,
-            serperKey: config.serperApiKey || config.serperKey || activeSettings?.serperApiKey || undefined,
+            geminiApiKey: config.geminiApiKey || undefined,
             findFounders: true,
           }),
           signal,
@@ -99,7 +92,7 @@ export class WebsiteFinderAdapter implements IResearchAdapter {
           ) {
             const creditErr: any = new Error(errMsg);
             creditErr.outOfCredits = true;
-            creditErr.provider = errMsg.toLowerCase().includes('wizleads') ? 'wizleads' : 'gemini';
+            creditErr.provider = 'gemini';
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }
@@ -109,11 +102,10 @@ export class WebsiteFinderAdapter implements IResearchAdapter {
         const data = await res.json();
 
         if (data.status === 'out_of_credits' || data.outOfCredits) {
-          const failProv = data.provider || 'gemini';
           const pausedChunk = chunk.map((r) => ({
             ...r,
             enrichmentStatus: 'out_of_credits' as const,
-            notes: `Paused: ${failProv === 'wizleads' ? 'WizLeads' : 'Google Gemini'} key out of credits / quota exceeded`,
+            notes: 'Paused: Google Gemini key out of credits / quota exceeded',
           }));
           enrichedList.push(...pausedChunk);
           onChunk?.(pausedChunk);
@@ -121,9 +113,9 @@ export class WebsiteFinderAdapter implements IResearchAdapter {
             onRecordEnriched(pausedChunk[0]);
           }
 
-          const creditErr: any = new Error(data.message || 'API key is out of credits');
+          const creditErr: any = new Error(data.message || 'Google Gemini key is out of credits');
           creditErr.outOfCredits = true;
-          creditErr.provider = failProv;
+          creditErr.provider = 'gemini';
           creditErr.partialResults = enrichedList;
           throw creditErr;
         }
@@ -137,18 +129,16 @@ export class WebsiteFinderAdapter implements IResearchAdapter {
             ...orig,
             companyWebsite: enriched.companyWebsite || orig.companyWebsite,
             domain: enriched.domain || orig.domain,
-            companyLinkedinUrl: enriched.companyLinkedinUrl || orig.companyLinkedinUrl,
             personName: enriched.personName || orig.personName,
             title: enriched.title || orig.title,
             linkedinUrl: enriched.linkedinUrl || orig.linkedinUrl,
             industry: enriched.industry || orig.industry,
-            companySize: enriched.companySize || orig.companySize,
             city: enriched.city || orig.city,
             country: enriched.country || orig.country,
             confidenceScore: enriched.confidenceScore ?? 92,
             enrichmentStatus: 'enriched' as const,
             lastEnrichedAt: new Date().toISOString(),
-            notes: enriched.notes || 'Verified company data',
+            notes: enriched.notes || 'Verified with Google Gemini AI',
             customFields: {
               ...(orig.customFields || {}),
               ...(enriched.customFields || {}),

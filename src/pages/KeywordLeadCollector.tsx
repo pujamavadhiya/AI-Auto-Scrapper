@@ -36,7 +36,6 @@ import { getApiBaseUrl, getAuthHeaders } from '../config/api';
 import { historyService } from '../services/historyService';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
-import { OutOfCreditsBanner } from '../components/common/OutOfCreditsBanner';
 
 export interface ScrapedProfile {
   'Company name': string;
@@ -56,9 +55,6 @@ export interface ScrapedProfile {
   Title?: string;
   'Profile URL'?: string;
   Location?: string;
-  Email?: string;
-  Phone?: string;
-  Description?: string;
   'Contact type'?: string;
   'Gemini Verified'?: string;
 }
@@ -104,7 +100,7 @@ export const cleanLinkedInUrl = (url: string, fullName: string = '', company: st
 };
 
 export const KeywordLeadCollector: React.FC = () => {
-  const { keys: authKeys, updateKeys } = useAuth();
+  const { keys: authKeys } = useAuth();
 
   // Input Configuration State
   const [keywords, setKeywords] = useState<string[]>(['SaaS']);
@@ -120,12 +116,6 @@ export const KeywordLeadCollector: React.FC = () => {
   const [verifyWithGemini, setVerifyWithGemini] = useState(true);
   const [isVerifyingGemini, setIsVerifyingGemini] = useState(false);
 
-  // WizLeads / Search Mode & Engine Configuration
-  const [searchType, setSearchType] = useState<'profiles' | 'companies'>('profiles');
-  const [collectorEngine, setCollectorEngine] = useState<'auto' | 'wizleads' | 'serp'>('auto');
-  const [salesnavUrl, setSalesnavUrl] = useState('');
-  const [enrichEmails, setEnrichEmails] = useState(false);
-
   // Natural Language Idea State
   const [ideaText, setIdeaText] = useState('');
   const [isParsingIdea, setIsParsingIdea] = useState(false);
@@ -140,13 +130,8 @@ export const KeywordLeadCollector: React.FC = () => {
   const [activeEngine, setActiveEngine] = useState<string>('ddg');
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [status, setStatus] = useState<'idle' | 'running' | 'target_reached' | 'completed' | 'stopped' | 'error' | 'out_of_credits'>('idle');
+  const [status, setStatus] = useState<'idle' | 'running' | 'target_reached' | 'completed' | 'stopped' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [outOfCredits, setOutOfCredits] = useState<{
-    active: boolean;
-    provider: 'wizleads' | 'serpapi' | 'serper' | 'gemini';
-    message: string;
-  } | null>(null);
 
   // Table Search Filter
   const [tableSearch, setTableSearch] = useState('');
@@ -284,12 +269,6 @@ export const KeywordLeadCollector: React.FC = () => {
     targetCount?: number;
     titles?: string[];
     companySize?: string;
-    overrideKeys?: {
-      wizleadsApiKey?: string;
-      serpapiKey?: string;
-      serperKey?: string;
-      geminiApiKey?: string;
-    };
   }) => {
     const activeKeywords = overrides?.keywords || keywords;
     const activeCountry = overrides?.country ?? country;
@@ -299,8 +278,8 @@ export const KeywordLeadCollector: React.FC = () => {
     const activeTitles = overrides?.titles ?? titles;
     const activeCompanySize = overrides?.companySize ?? companySize;
 
-    if (activeKeywords.length === 0 && !salesnavUrl.trim()) {
-      alert('Please enter at least one keyword or a Sales Navigator Search URL.');
+    if (activeKeywords.length === 0) {
+      alert('Please enter at least one keyword.');
       return;
     }
 
@@ -310,7 +289,6 @@ export const KeywordLeadCollector: React.FC = () => {
     setDownloadUrl(null);
     setFileName(null);
     setErrorMessage(null);
-    setOutOfCredits(null);
     setProgressMessage('Connecting to search workers...');
 
     const apiBase = getApiBaseUrl();
@@ -324,10 +302,9 @@ export const KeywordLeadCollector: React.FC = () => {
     }
 
     const activeSettings = storageService.getSettings();
-    const effectiveGeminiKey = (overrides?.overrideKeys?.geminiApiKey || authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
-    const effectiveSerpapiKey = (overrides?.overrideKeys?.serpapiKey || authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
-    const effectiveSerperKey = (overrides?.overrideKeys?.serperKey || authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
-    const effectiveWizleadsKey = (overrides?.overrideKeys?.wizleadsApiKey || authKeys?.wizleads_api_key || activeSettings?.wizleadsApiKey || '').trim();
+    const effectiveGeminiKey = (authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
+    const effectiveSerpapiKey = (authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
+    const effectiveSerperKey = (authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
 
     try {
       const res = await fetch(`${apiBase}/api/collector/start`, {
@@ -343,14 +320,9 @@ export const KeywordLeadCollector: React.FC = () => {
           companySize: activeCompanySize,
           enrichCompany,
           verifyWithGemini,
-          searchType,
-          engine: collectorEngine,
-          salesnavUrl: salesnavUrl.trim() || undefined,
-          enrichEmails,
           geminiApiKey: effectiveGeminiKey,
           serpapiKey: effectiveSerpapiKey,
           serperKey: effectiveSerperKey,
-          wizleadsApiKey: effectiveWizleadsKey,
         }),
       });
 
@@ -472,18 +444,6 @@ export const KeywordLeadCollector: React.FC = () => {
             });
           }
           clearInterval(pollIntervalRef.current);
-        } else if (data.status === 'out_of_credits') {
-          setIsRunning(false);
-          setStatus('out_of_credits');
-          const prov = (data.provider || (collectorEngine === 'wizleads' ? 'wizleads' : 'serpapi')) as 'wizleads' | 'serpapi' | 'serper' | 'gemini';
-          const msg = data.error || data.progressMessage || `${prov.toUpperCase()} API key is out of credits or quota exceeded.`;
-          setErrorMessage(msg);
-          setOutOfCredits({
-            active: true,
-            provider: prov,
-            message: msg,
-          });
-          clearInterval(pollIntervalRef.current);
         } else if (data.status === 'error') {
           setIsRunning(false);
           setStatus('error');
@@ -587,14 +547,6 @@ export const KeywordLeadCollector: React.FC = () => {
           if (t.downloadUrl) setDownloadUrl(t.downloadUrl);
           if (t.fileName) setFileName(t.fileName);
           if (t.progressMessage) setProgressMessage(t.progressMessage);
-          if (t.status === 'out_of_credits') {
-            const prov = (t.provider || 'wizleads') as 'wizleads' | 'serpapi' | 'serper' | 'gemini';
-            const msg = t.error || t.progressMessage || `${prov.toUpperCase()} API key is out of credits.`;
-            setErrorMessage(msg);
-            setOutOfCredits({ active: true, provider: prov, message: msg });
-          } else if (t.status === 'error' && t.error) {
-            setErrorMessage(t.error);
-          }
         }
       } catch (e) {
         console.error('Error restoring active scraping task:', e);
@@ -748,10 +700,10 @@ export const KeywordLeadCollector: React.FC = () => {
               <Sparkles className="w-5 h-5 animate-pulse" />
             </span>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Keyword Lead & Company Collector
+              Keyword Lead Collector
             </h1>
             <Badge variant="success" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs">
-              WizLeads + SerpApi/Serper + Free Web
+              No SerpAPI Required (100% Free)
             </Badge>
 
             {backendOnline === true ? (
@@ -837,72 +789,6 @@ export const KeywordLeadCollector: React.FC = () => {
               </span>
             </div>
           </div>
-        </div>
-      )}
-
-      {outOfCredits?.active && (
-        <OutOfCreditsBanner
-          providerName={
-            outOfCredits.provider === 'wizleads'
-              ? 'WizLeads'
-              : outOfCredits.provider === 'serper'
-              ? 'Serper.dev'
-              : outOfCredits.provider === 'gemini'
-              ? 'Google Gemini'
-              : 'SerpAPI'
-          }
-          message={outOfCredits.message}
-          onSaveAndResume={async (newKey) => {
-            const cleanKey = newKey.trim();
-            const prov = outOfCredits.provider;
-            const overrideKeys: any = {};
-            if (cleanKey) {
-              if (prov === 'wizleads') {
-                await updateKeys({ wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey });
-                storageService.saveSettings({ wizleadsApiKey: cleanKey });
-                overrideKeys.wizleadsApiKey = cleanKey;
-              } else if (prov === 'serper') {
-                await updateKeys({ serper_key: cleanKey, serperKey: cleanKey });
-                storageService.saveSettings({ serperApiKey: cleanKey });
-                overrideKeys.serperKey = cleanKey;
-              } else if (prov === 'gemini') {
-                await updateKeys({ gemini_api_key: cleanKey, geminiApiKey: cleanKey });
-                storageService.saveSettings({ geminiApiKey: cleanKey });
-                overrideKeys.geminiApiKey = cleanKey;
-              } else {
-                await updateKeys({ serpapi_key: cleanKey, serpapiKey: cleanKey });
-                storageService.saveSettings({ serpApiKey: cleanKey });
-                overrideKeys.serpapiKey = cleanKey;
-              }
-            }
-            setOutOfCredits(null);
-            setErrorMessage(null);
-            handleStartScraping({ overrideKeys });
-          }}
-          onResume={() => {
-            setOutOfCredits(null);
-            setErrorMessage(null);
-            handleStartScraping();
-          }}
-          onDismiss={() => setOutOfCredits(null)}
-        />
-      )}
-
-      {errorMessage && !outOfCredits?.active && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-3 shadow-xs">
-          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <div className="font-bold text-sm text-rose-950">Scraping Stopped / API Error</div>
-            <p className="text-rose-800 mt-0.5 leading-relaxed">{errorMessage}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setErrorMessage(null)}
-            className="text-rose-600 hover:text-rose-900 p-1"
-            title="Dismiss error"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
       )}
 
@@ -1012,80 +898,8 @@ export const KeywordLeadCollector: React.FC = () => {
           <Card className="p-5 border-slate-200/80 shadow-xs">
             <h2 className="text-base font-semibold text-slate-900 mb-4 flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-600" />
-              Target Parameters, Search Mode & Scraping Engine
+              Target Parameters & Filters
             </h2>
-
-            {/* Search Type & Scraping Engine Selector (Profile vs Company Search + WizLeads / SerpApi / Web) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
-                  Search Type
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSearchType('profiles')}
-                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
-                      searchType === 'profiles'
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    Profile Search
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSearchType('companies')}
-                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition-all flex items-center justify-center gap-1.5 ${
-                      searchType === 'companies'
-                        ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5" />
-                    Company Search
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
-                  Scraping Engine
-                </label>
-                <Select
-                  value={collectorEngine}
-                  onChange={(e) => setCollectorEngine(e.target.value as any)}
-                >
-                  <option value="auto">Auto (WizLeads + SerpApi/Serper + Web)</option>
-                  <option value="wizleads">WizLeads API Only (Live Sales Navigator)</option>
-                  <option value="serp">SerpApi / Serper + Free Web Only</option>
-                </Select>
-              </div>
-
-              <div className="md:col-span-2 space-y-2 pt-1">
-                <input
-                  type="text"
-                  value={salesnavUrl}
-                  onChange={(e) => setSalesnavUrl(e.target.value)}
-                  placeholder="Optional: Paste LinkedIn Sales Navigator search URL to scrape directly via WizLeads..."
-                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-violet-500 font-mono"
-                />
-                {searchType === 'profiles' && (collectorEngine === 'wizleads' || collectorEngine === 'auto') && (
-                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-700">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={enrichEmails}
-                        onChange={(e) => setEnrichEmails(e.target.checked)}
-                        className="w-3.5 h-3.5 text-violet-600 rounded border-slate-300"
-                      />
-                      <span>Enrich Work Emails via WizLeads</span>
-                    </label>
-                  </div>
-                )}
-              </div>
-            </div>
 
             {/* Keywords Section */}
             <div className="space-y-3 mb-5">
@@ -1473,13 +1287,13 @@ export const KeywordLeadCollector: React.FC = () => {
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <th className="py-3 px-4">#</th>
-                <th className="py-3 px-4">{searchType === 'companies' ? 'Company Name' : 'Full Name'}</th>
-                <th className="py-3 px-4">{searchType === 'companies' ? 'Website' : 'Title / Role'}</th>
-                <th className="py-3 px-4">{searchType === 'companies' ? 'Details' : 'Company Name'}</th>
+                <th className="py-3 px-4">Full Name</th>
+                <th className="py-3 px-4">Title / Role</th>
+                <th className="py-3 px-4">Company Name</th>
                 <th className="py-3 px-4">Location</th>
-                <th className="py-3 px-4">Industry</th>
-                <th className="py-3 px-4">Contact / Size</th>
-                <th className="py-3 px-4 text-right">LinkedIn URL</th>
+                <th className="py-3 px-4">Industry (Verified)</th>
+                <th className="py-3 px-4">Company Size</th>
+                <th className="py-3 px-4 text-right">LinkedIn Profile</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1517,17 +1331,11 @@ export const KeywordLeadCollector: React.FC = () => {
                       </div>
                       <div className="text-[11px] text-slate-400">{r['DM confidence'] || r['Contact type'] || 'Verified'}</div>
                     </td>
-                    <td className="py-3 px-4 text-slate-700 font-medium max-w-[200px] truncate" title={searchType === 'companies' ? r['Company website'] : (r['Decision maker title'] || r.Title)}>
-                      {searchType === 'companies'
-                        ? (r['Company website'] ? (
-                            <a href={r['Company website']} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
-                              {r['Company website']}
-                            </a>
-                          ) : '—')
-                        : (r['Decision maker title'] || r.Title || '—')}
+                    <td className="py-3 px-4 text-slate-700 font-medium max-w-[200px] truncate" title={r['Decision maker title'] || r.Title}>
+                      {r['Decision maker title'] || r.Title || '—'}
                     </td>
-                    <td className="py-3 px-4 text-slate-900 font-semibold max-w-[180px] truncate" title={searchType === 'companies' ? r['Description'] : r['Company name']}>
-                      {searchType === 'companies' ? (r['Description'] || r['Company size'] || '—') : (r['Company name'] || '—')}
+                    <td className="py-3 px-4 text-slate-900 font-semibold max-w-[180px] truncate" title={r['Company name']}>
+                      {r['Company name'] || '—'}
                     </td>
                     <td className="py-3 px-4 text-slate-600 text-[11px] max-w-[150px] truncate" title={r['Headquarters'] || r.Location}>
                       {r['Headquarters'] || r.Location || '—'}
@@ -1542,11 +1350,7 @@ export const KeywordLeadCollector: React.FC = () => {
                       )}
                     </td>
                     <td className="py-3 px-4 text-slate-600 text-[11px]">
-                      <div className="space-y-0.5">
-                        {r['Email'] && <div className="text-emerald-700 font-mono">{r['Email']}</div>}
-                        {r['Phone'] && <div className="text-blue-700 font-mono">{r['Phone']}</div>}
-                        {!r['Email'] && !r['Phone'] && <span>{r['Company size'] || '—'}</span>}
-                      </div>
+                      {r['Company size'] || '—'}
                     </td>
                     <td className="py-3 px-4 text-right">
                       <a

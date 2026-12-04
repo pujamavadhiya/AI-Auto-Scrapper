@@ -69,7 +69,6 @@ export const WebsiteFinder: React.FC = () => {
   const [isSavingKey, setIsSavingKey] = useState(false);
   const [keySaveMessage, setKeySaveMessage] = useState<string | null>(null);
   const [findFounders, setFindFounders] = useState(true);
-  const [websiteEngine, setWebsiteEngine] = useState<'waterfall' | 'wizleads' | 'gemini'>('waterfall');
 
   const [config, setConfig] = useState<ResearchConfig>({
     deepWebsiteDiscovery: true,
@@ -281,15 +280,10 @@ export const WebsiteFinder: React.FC = () => {
 
     const activeSettings = storageService.getSettings();
     const effectiveGeminiKey = geminiApiKey.trim() || activeSettings?.geminiApiKey || authKeys?.gemini_api_key || '';
-    const effectiveWlKey = activeSettings?.wizleadsApiKey || authKeys?.wizleads_api_key || '';
 
-    if (websiteEngine === 'gemini' && (!effectiveGeminiKey || effectiveGeminiKey.startsWith('your_') || effectiveGeminiKey.startsWith('test_'))) {
+    if (!effectiveGeminiKey || effectiveGeminiKey.startsWith('your_') || effectiveGeminiKey.startsWith('test_')) {
       setIsKeyDrawerOpen(true);
-      alert('Please configure your Google Gemini API Key above or switch Engine to WizLeads / Waterfall.');
-      return;
-    }
-    if (websiteEngine === 'wizleads' && !effectiveWlKey) {
-      alert('Please configure your WizLeads API Key in Settings or switch Engine.');
+      alert('Please configure your Google Gemini API Key above or in Settings to begin searching company websites & founders.');
       return;
     }
 
@@ -300,11 +294,7 @@ export const WebsiteFinder: React.FC = () => {
         targets,
         {
           ...config,
-          websiteEngine,
-          geminiApiKey: effectiveGeminiKey || undefined,
-          wizleadsApiKey: effectiveWlKey || undefined,
-          serpApiKey: activeSettings?.serpApiKey || authKeys?.serpapi_key || undefined,
-          serperApiKey: activeSettings?.serperApiKey || authKeys?.serper_key || undefined,
+          geminiApiKey: effectiveGeminiKey,
         },
         (p) => setProgress(p),
         abortControllerRef.current.signal,
@@ -343,11 +333,10 @@ export const WebsiteFinder: React.FC = () => {
           stageMessage: 'Website & founder search cancelled by user.',
         }));
       } else if (err.outOfCredits) {
-        const failProv = err.provider === 'wizleads' ? 'WizLeads' : 'Google Gemini';
         setOutOfCredits({
           active: true,
-          provider: failProv,
-          message: err.message || `${failProv} API key has exceeded its quota or is out of credits. All discovered websites have been preserved.`,
+          provider: 'Google Gemini',
+          message: err.message || 'Google Gemini API key has exceeded its quota or is out of credits. All discovered websites have been preserved.',
         });
 
         if (err.partialResults && Array.isArray(err.partialResults)) {
@@ -373,22 +362,16 @@ export const WebsiteFinder: React.FC = () => {
   };
 
   const handleResumeEnrichment = async (newKey?: string) => {
-    const isWl = outOfCredits?.provider === 'WizLeads';
     if (newKey && newKey.trim()) {
       const cleanKey = newKey.trim();
       try {
-        if (isWl) {
-          await updateKeys({ wizleads_api_key: cleanKey, wizleadsApiKey: cleanKey });
-          storageService.saveSettings({ wizleadsApiKey: cleanKey });
-        } else {
-          await updateKeys({ gemini_api_key: cleanKey });
-          storageService.saveSettings({ geminiApiKey: cleanKey });
-          setGeminiApiKey(cleanKey);
-          setHasConfiguredKey(true);
-          setMaskedKey(cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4));
-        }
+        await updateKeys({ gemini_api_key: cleanKey });
+        storageService.saveSettings({ geminiApiKey: cleanKey });
+        setGeminiApiKey(cleanKey);
+        setHasConfiguredKey(true);
+        setMaskedKey(cleanKey.slice(0, 4) + '...' + cleanKey.slice(-4));
       } catch (e) {
-        console.warn('Failed to update key:', e);
+        console.warn('Failed to update Gemini key:', e);
       }
     }
 
@@ -443,35 +426,16 @@ export const WebsiteFinder: React.FC = () => {
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
                 <h3 className="text-xs font-bold text-slate-900">
-                  Company Search & Domain Engine
+                  Google Gemini AI Website & Founder Engine
                 </h3>
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'waterfall', label: 'Waterfall (WizLeads + Gemini + Serp)' },
-                      { id: 'wizleads', label: 'WizLeads Company API' },
-                      { id: 'gemini', label: 'Gemini AI' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setWebsiteEngine(opt.id)}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all ${
-                        websiteEngine === opt.id
-                          ? 'bg-violet-600 text-white border-violet-600'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+                <Badge variant="default" size="sm" className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-0 text-[10px]">
+                  Gemini 1.5 Web Resolution
+                </Badge>
               </div>
               <p className="text-[11px] text-slate-500">
-                Searches canonical corporate websites, root domains, LinkedIn company pages, headquarters, and founders / CEOs.
+                Searches canonical corporate websites, root domains, official headquarters, and founders / CEOs directly with Gemini.
               </p>
             </div>
           </div>

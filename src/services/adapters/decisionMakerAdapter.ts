@@ -7,12 +7,12 @@ export class DecisionMakerAdapter implements IResearchAdapter {
   readonly metadata: ModuleMetadata = {
     id: 'decision-maker',
     name: 'Decision Maker Finder',
-    description: "Searches Google via SerpApi / Serper.dev and LinkedIn Sales Navigator via WizLeads API to find the most senior verified executive and extract Name, Post, and LinkedIn URL.",
-    badge: 'SerpApi / Serper / WizLeads',
+    description: "Searches Google via SerpApi or Serper.dev for LinkedIn profiles of the company's top people, picks the most senior verified executive matching the company, and extracts Name, Post, and LinkedIn URL.",
+    badge: 'Dual Engine: SerpApi / Serper',
     category: 'People Intelligence',
     inputRequirements: ['Company Name', 'Website (optional)', 'Company LinkedIn URL (optional)'],
     outputFields: ['Decision Maker Name', 'Decision Maker Post', 'Decision Maker Linkedin', 'Decision Maker Confidence'],
-    integrationNote: 'Supports SerpApi, Serper.dev, WizLeads API, or Auto Waterfall across all engines.',
+    integrationNote: 'Directly executes Google dorking and hierarchical executive title ranking via SerpApi or Serper.dev.',
   };
 
   async enrichSingle(record: EnrichmentRecord, config: ResearchConfig): Promise<EnrichmentRecord> {
@@ -52,14 +52,7 @@ export class DecisionMakerAdapter implements IResearchAdapter {
       const displayName = currentItem.companyName || currentItem.companyWebsite || `Record #${i + 1}`;
 
       const engine = config.decisionMakerEngine || 'serpapi';
-      const engineLabel =
-        engine === 'serper'
-          ? 'Serper.dev'
-          : engine === 'wizleads'
-          ? 'WizLeads API'
-          : engine === 'waterfall'
-          ? 'Waterfall (Serp + WizLeads)'
-          : 'SerpApi';
+      const engineLabel = engine === 'serper' ? 'Serper.dev' : 'SerpApi';
 
       // Mark row as processing in real time
       const processingChunk = chunk.map((r) => ({
@@ -123,7 +116,6 @@ export class DecisionMakerAdapter implements IResearchAdapter {
         const activeSettings = storageService.getSettings();
         const effectiveSerperKey = (config.serperApiKey || config.serperKey || activeSettings?.serperApiKey || '').trim();
         const effectiveSerpApiKey = (config.serpApiKey || config.serpapiKey || activeSettings?.serpApiKey || '').trim();
-        const effectiveWlKey = (config.wizleadsApiKey || activeSettings?.wizleadsApiKey || '').trim();
 
         const response = await fetch(`${apiBase}/api/enrich/decision-makers`, {
           method: 'POST',
@@ -137,8 +129,6 @@ export class DecisionMakerAdapter implements IResearchAdapter {
             serperApiKey: effectiveSerperKey || undefined,
             serpapiKey: effectiveSerpApiKey || undefined,
             serpApiKey: effectiveSerpApiKey || undefined,
-            wizleadsApiKey: effectiveWlKey || undefined,
-            wizleadsKey: effectiveWlKey || undefined,
             maxQueries: 2,
             delay: engine === 'serper' ? 0.6 : 0.5,
           }),
@@ -160,7 +150,7 @@ export class DecisionMakerAdapter implements IResearchAdapter {
           ) {
             const creditErr: any = new Error(errMsg);
             creditErr.outOfCredits = true;
-            creditErr.provider = errData.provider || engine;
+            creditErr.provider = engine;
             creditErr.partialResults = enrichedList;
             throw creditErr;
           }
@@ -188,7 +178,7 @@ export class DecisionMakerAdapter implements IResearchAdapter {
 
           const creditErr: any = new Error(data.message || `${engineLabel} key is out of credits`);
           creditErr.outOfCredits = true;
-          creditErr.provider = data.provider || engine;
+          creditErr.provider = engine;
           creditErr.partialResults = enrichedList;
           throw creditErr;
         }
