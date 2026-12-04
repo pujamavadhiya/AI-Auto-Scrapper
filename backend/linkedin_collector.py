@@ -1234,6 +1234,8 @@ class KeywordLinkedInCollector:
 
         try:
             empty_pages = 0
+            all_none_batches = 0
+            cloud_blocked_stop = False
             while total < crit.limit and not self.stop_requested.is_set() and current_page <= max_pages:
                 jobs = generate_jobs_for_page(crit, current_page, seen_job_keys)
                 current_page += 1
@@ -1251,6 +1253,16 @@ class KeywordLinkedInCollector:
                         break
                     batch = jobs[start:start + lpc.WORKERS * 2]
                     results = list(ex.map(search_job, list(enumerate(batch))))
+                    if all(r is None for r in results):
+                        all_none_batches += 1
+                    else:
+                        all_none_batches = 0
+
+                    if all_none_batches >= 2 and total == 0 and len(seen) == 0:
+                        logger.warning("Stopping early: free search engines blocked/unreachable on 2 consecutive batches.")
+                        cloud_blocked_stop = True
+                        break
+
                     cands = []
                     for job, res in zip(batch, results):
                         if not res:
@@ -1353,10 +1365,13 @@ class KeywordLinkedInCollector:
                                 "target": crit.limit,
                             })
 
+                if cloud_blocked_stop:
+                    break
+
                 if page_found_cands == 0:
                     empty_pages += 1
-                    if total == 0 and len(seen) == 0 and empty_pages >= 4:
-                        logger.warning("Stopping early: 4 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
+                    if total == 0 and len(seen) == 0 and empty_pages >= 2:
+                        logger.warning("Stopping early: 2 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
                         break
                 else:
                     empty_pages = 0

@@ -161,16 +161,10 @@ def search_bing(query, page):
                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                'Referer': 'https://www.bing.com/'}
     last = None
-    for attempt in range(2):
-        try:
-            r = _bing.get(url, headers=headers, timeout=12)
-            break
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:   # Bing resets/times out when it dislikes cloud IPs
-            last = e
-            if attempt == 0:
-                time.sleep(random.uniform(1.0, 2.0))
-    else:
-        raise Blocked(f'bing connection error ({str(last)[:40]})')
+    try:
+        r = _bing.get(url, headers=headers, timeout=8)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:   # Bing resets/times out when it dislikes cloud IPs
+        raise Blocked(f'bing connection error ({str(e)[:40]})')
     if r.status_code in (403, 429) or 'captcha' in r.text.lower()[:5000]:
         raise Blocked(f'bing {r.status_code}')
     r.raise_for_status()
@@ -189,7 +183,7 @@ def search_yahoo(query, page):
         raise Blocked('yahoo backend requires ddgs>=9.0.0')
     try:
         clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
-        d = DDGS(timeout=8)
+        d = DDGS(timeout=6)
         res = list(d.text(clean_q, backend='yahoo', max_results=10))
         return [{'title': x.get('title', ''), 'url': x.get('href', ''), 'snippet': x.get('body', '')} for x in res or []]
     except Exception as e:
@@ -204,11 +198,11 @@ def search_ddg(query, page):
     try:
         clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
         res = []
-        backends = ('duckduckgo', 'google') if _HAS_DDGS_V9 else ('html', 'lite')
+        backends = ('duckduckgo',) if _HAS_DDGS_V9 else ('html', 'lite')
         last_err = None
         for backend_name in backends:
             try:
-                d = DDGS(timeout=5)
+                d = DDGS(timeout=4)
                 res = list(d.text(clean_q, backend=backend_name, max_results=10))
                 if res:
                     break
