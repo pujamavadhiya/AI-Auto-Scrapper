@@ -1015,12 +1015,18 @@ def build_jobs(crit: Criteria) -> List[Dict[str, Any]]:
 
 
 def candidates_from(job: Dict[str, Any], results: List[Dict[str, str]], crit: Optional[Criteria] = None) -> List[Dict[str, Any]]:
+    junk_company_re = re.compile(
+        r"^(?:linkedin(?:\b.*)?|founder(?:\s+and\s+ceo|\s+ceo)?|co\s*founder(?:\s+and\s+ceo|\s+ceo)?|"
+        r"ceo|cto|coo|cfo|director|owner|president|managing\s+director|vice\s+president|vp|"
+        r"self\s+employed|freelance|freelancer|stealth|stealth\s+startup)$",
+        re.I,
+    )
     out = []
     for x in results:
         if job["kind"] == "company":
             m = re.search(r"linkedin\.com/company/([^/?#]+)", x.get("url", ""), re.I)
             nm = li_title_name(x.get("title", ""))
-            if m and nm:
+            if m and nm and not junk_company_re.match(nt(nm)):
                 out.append({
                     "name": nm,
                     "slug": m.group(1).lower(),
@@ -1032,12 +1038,12 @@ def candidates_from(job: Dict[str, Any], results: List[Dict[str, str]], crit: Op
             if p and p.get("full_name") and p.get("profile_url"):
                 if crit and (crit.country_canon or "").lower() in ("united states", "us") and "in.linkedin.com" in p["profile_url"]:
                     continue
+                if re.search(r"\b(former|ex)\b", p.get("title") or "", re.I):
+                    continue
                 co_raw = p.get("company") or ""
                 co = clean_extracted_company(co_raw)
-                if nt(co) in ("linkedin", "linkedin member", "self employed", "freelance"):
-                    co = ""
-                if not co or len(co) < 2:
-                    co = f"{p['full_name']} Enterprise"
+                if not co or len(co) < 2 or junk_company_re.match(nt(co)):
+                    continue
                 dm_prefill = {
                     "name": p["full_name"],
                     "title": p.get("title") or "Executive",
