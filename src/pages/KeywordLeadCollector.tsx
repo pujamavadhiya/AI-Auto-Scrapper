@@ -315,8 +315,6 @@ export const KeywordLeadCollector: React.FC = () => {
 
     const activeSettings = storageService.getSettings();
     const effectiveGeminiKey = (overrides?.overrideKeys?.geminiApiKey || authKeys?.gemini_api_key || activeSettings?.geminiApiKey || '').trim();
-    const effectiveSerpapiKey = (overrides?.overrideKeys?.serpapiKey || authKeys?.serpapi_key || activeSettings?.serpApiKey || '').trim();
-    const effectiveSerperKey = (overrides?.overrideKeys?.serperKey || authKeys?.serper_key || activeSettings?.serperApiKey || '').trim();
 
     try {
       const res = await fetch(`${apiBase}/api/collector/start`, {
@@ -333,8 +331,6 @@ export const KeywordLeadCollector: React.FC = () => {
           enrichCompany,
           verifyWithGemini,
           geminiApiKey: effectiveGeminiKey,
-          serpapiKey: effectiveSerpapiKey,
-          serperKey: effectiveSerperKey,
         }),
       });
 
@@ -459,7 +455,7 @@ export const KeywordLeadCollector: React.FC = () => {
         } else if (data.status === 'out_of_credits') {
           setIsRunning(false);
           setStatus('out_of_credits');
-          const prov = (data.provider || 'serpapi') as 'serpapi' | 'serper' | 'gemini';
+          const prov = (data.provider || 'gemini') as 'serpapi' | 'serper' | 'gemini';
           const msg = data.error || data.progressMessage || `${prov.toUpperCase()} API key is invalid or out of credits.`;
           setErrorMessage(msg);
           setOutOfCredits({ active: true, provider: prov, message: msg });
@@ -568,7 +564,7 @@ export const KeywordLeadCollector: React.FC = () => {
           if (t.fileName) setFileName(t.fileName);
           if (t.progressMessage) setProgressMessage(t.progressMessage);
           if (t.status === 'out_of_credits') {
-            const prov = (t.provider || 'serpapi') as 'serpapi' | 'serper' | 'gemini';
+            const prov = (t.provider || 'gemini') as 'serpapi' | 'serper' | 'gemini';
             const msg = t.error || t.progressMessage || `${prov.toUpperCase()} API key is invalid or out of credits.`;
             setErrorMessage(msg);
             setOutOfCredits({ active: true, provider: prov, message: msg });
@@ -886,7 +882,7 @@ export const KeywordLeadCollector: React.FC = () => {
           <div className="flex-1">
             <div className="font-bold text-sm text-amber-950">No Leads Matched These Criteria</div>
             <p className="text-amber-800 mt-0.5 leading-relaxed">
-              {progressMessage || 'Free search engines may be throttled on cloud deployments or filters too strict. Add a Serper.dev / SerpApi key in Settings or broaden your city/keywords.'}
+              {progressMessage || 'Free search engines are currently rate-limited. Verify your Gemini AI API key in Settings or broaden your city/keywords.'}
             </p>
           </div>
         </div>

@@ -44,16 +44,14 @@ try:
     from backend.gemini_query_expander import (
         expand_criteria_with_gemini,
         verify_company_industry_smart,
-        search_serper,
-        search_serpapi,
+        extract_leads_with_gemini_model,
         CollectorCreditError,
     )
 except ImportError:
     from gemini_query_expander import (
         expand_criteria_with_gemini,
         verify_company_industry_smart,
-        search_serper,
-        search_serpapi,
+        extract_leads_with_gemini_model,
         CollectorCreditError,
     )
 
@@ -626,33 +624,8 @@ def find_company_page(
     """-> (slug, li_name, snippet_text, ambiguous, failed)"""
     loc = crit.city or crit.state or ""
     query = f'site:linkedin.com/company "{display_company(name)}" {loc}'.strip()
-    res = None
-    serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
-    serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
-    serp_attempted = False
-    if serper_k and (not disabled_engines or "serper" not in disabled_engines):
-        serp_attempted = True
-        try:
-            res = search_serper(query, page=1, api_key=serper_k)
-        except CollectorCreditError:
-            if disabled_engines is not None:
-                disabled_engines.add("serper")
-            res = None
-        except Exception:
-            res = None
-    if res is None and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
-        serp_attempted = True
-        try:
-            res = search_serpapi(query, page=1, api_key=serp_k)
-        except CollectorCreditError:
-            if disabled_engines is not None:
-                disabled_engines.add("serpapi")
-            res = None
-        except Exception:
-            res = None
-    if res is None and not (fast_only and serp_attempted):
-        engine_order = order[:1] if fast_only else order
-        res = lpc.run_search(query, 1, engine_order, must=r"linkedin\.com/company/")
+    engine_order = order[:1] if fast_only else order
+    res = lpc.run_search(query, 1, engine_order, must=r"linkedin\.com/company/")
     if res is None:
         return "", "", "", False, True
     hits = {}
@@ -924,35 +897,10 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
 
     order = lpc.ENGINES[idx % len(lpc.ENGINES):] + lpc.ENGINES[:idx % len(lpc.ENGINES)]
     failed = False
-    serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
-    serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
 
-    for q_idx, q in enumerate(queries):
-        res = None
-        paid_attempted = False
-        if serper_k and (not disabled_engines or "serper" not in disabled_engines):
-            paid_attempted = True
-            try:
-                res = search_serper(q, page=1, api_key=serper_k)
-            except CollectorCreditError:
-                if disabled_engines is not None:
-                    disabled_engines.add("serper")
-                res = None
-            except Exception:
-                res = None
-        if res is None and serp_k and (not disabled_engines or "serpapi" not in disabled_engines):
-            paid_attempted = True
-            try:
-                res = search_serpapi(q, page=1, api_key=serp_k)
-            except CollectorCreditError:
-                if disabled_engines is not None:
-                    disabled_engines.add("serpapi")
-                res = None
-            except Exception:
-                res = None
-        if res is None and (not paid_attempted or q_idx == 0):
-            res = lpc.run_search(q, 1, order[:2] if paid_attempted else order)
-            time.sleep(random.uniform(*lpc.DELAY_RANGE))
+    for q in queries:
+        res = lpc.run_search(q, 1, order)
+        time.sleep(random.uniform(*lpc.DELAY_RANGE))
         if res is None:
             failed = True
             continue
@@ -1185,43 +1133,10 @@ class KeywordLinkedInCollector:
         ex = ThreadPoolExecutor(max_workers=lpc.WORKERS)
 
         def search_job(args):
-            nonlocal last_credit_error
             i, job = args
             query = job["q"]
             page = job["page"]
             must = r"linkedin\.com/(company|in)/"
-
-            serper_k = (crit.serper_api_key or os.environ.get("SERPER_API_KEY", "")).strip()
-            serp_k = (crit.serpapi_key or os.environ.get("SERPAPI_KEY", "")).strip()
-            if serper_k and "serper" not in disabled_engines:
-                try:
-                    self.emit("query_start", {"query": query, "engine": "serper (google)"})
-                    res = search_serper(query, page=page, api_key=serper_k)
-                    if res:
-                        good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
-                        if good:
-                            return good
-                except CollectorCreditError as ce:
-                    disabled_engines.add("serper")
-                    last_credit_error = ce
-                    logger.warning(f"Serper disabled for this run due to auth/credit error: {ce.message}")
-                except Exception as e:
-                    logger.warning(f"Serper error in collector: {e}")
-
-            if serp_k and "serpapi" not in disabled_engines:
-                try:
-                    self.emit("query_start", {"query": query, "engine": "serpapi (google)"})
-                    res = search_serpapi(query, page=page, api_key=serp_k)
-                    if res:
-                        good = [x for x in res if re.search(must, x.get('url', ''), re.I)]
-                        if good:
-                            return good
-                except CollectorCreditError as ce:
-                    disabled_engines.add("serpapi")
-                    last_credit_error = ce
-                    logger.warning(f"SerpApi disabled for this run due to auth/credit error: {ce.message}")
-                except Exception as e:
-                    logger.warning(f"SerpApi error in collector: {e}")
 
             order = lpc.ENGINES[i % len(lpc.ENGINES):] + lpc.ENGINES[:i % len(lpc.ENGINES)]
             self.emit("query_start", {
@@ -1231,6 +1146,61 @@ class KeywordLinkedInCollector:
             res = lpc.run_search(query, page, order, must=must)
             time.sleep(random.uniform(*crit.signature().get("delay", (0.5, 1.2))))
             return res
+
+        g_key = (crit.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+        collected_company_names: List[str] = []
+
+        def collect_with_gemini():
+            nonlocal total, last_credit_error
+            if not g_key or total >= crit.limit or self.stop_requested.is_set():
+                return
+            max_rounds = max(3, (crit.limit // 8) + 2)
+            for round_idx in range(max_rounds):
+                if total >= crit.limit or self.stop_requested.is_set():
+                    break
+                need = min(12, crit.limit - total)
+                self.emit("query_start", {
+                    "query": f"Researching & extracting verified {', '.join(crit.keywords)} leads with Gemini AI model (batch {round_idx + 1}, progress: {total}/{crit.limit})...",
+                    "engine": "gemini (AI model)",
+                })
+                try:
+                    ai_rows = extract_leads_with_gemini_model(
+                        keywords=crit.keywords,
+                        city=crit.city,
+                        state=crit.state,
+                        country=crit.country,
+                        titles=crit.titles,
+                        size_range=self.config.company_size_filter,
+                        count=need,
+                        exclude_companies=collected_company_names,
+                        api_key=g_key,
+                    )
+                except CollectorCreditError as gce:
+                    last_credit_error = gce
+                    logger.warning(f"Gemini credit/quota error during extraction: {gce.message}")
+                    break
+                if not ai_rows:
+                    break
+                added_round = 0
+                for row_data in ai_rows:
+                    if total >= crit.limit or self.stop_requested.is_set():
+                        break
+                    cname = str(row_data.get("Company name") or "").strip()
+                    ck = lpc.norm_company(cname)
+                    if not ck or ck in seen:
+                        continue
+                    seen.add(ck)
+                    collected_company_names.append(cname)
+                    self.collected_rows.append(row_data)
+                    total += 1
+                    added_round += 1
+                    self.emit("profile_found", {
+                        "profile": row_data,
+                        "collectedCount": total,
+                        "target": crit.limit,
+                    })
+                if added_round == 0:
+                    break
 
         try:
             empty_pages = 0
@@ -1314,7 +1284,7 @@ class KeywordLinkedInCollector:
                         if passed:
                             self.emit("query_start", {
                                 "query": f"Finding decision makers for {len(passed)} companies (first: {passed[0][0]['name']})...",
-                                "engine": "serper (google)" if (crit.serper_api_key or os.environ.get("SERPER_API_KEY")) and "serper" not in disabled_engines else "free search",
+                                "engine": "free search",
                             })
                         dm_futures = [ex.submit(dm_task, i, c, info) for i, (c, info) in enumerate(passed)]
                         for fut in as_completed(dm_futures):
@@ -1357,6 +1327,7 @@ class KeywordLinkedInCollector:
                             }
 
                             self.collected_rows.append(row_data)
+                            collected_company_names.append(str(row_data.get("Company name") or c["name"]))
                             total += 1
 
                             self.emit("profile_found", {
@@ -1365,16 +1336,29 @@ class KeywordLinkedInCollector:
                                 "target": crit.limit,
                             })
 
+                    if g_key and total == 0 and len(seen) == 0 and start == 0:
+                        logger.info("Batch 1 of free search yielded 0 candidates; switching to Gemini AI model extraction.")
+                        collect_with_gemini()
+                        if total >= crit.limit or last_credit_error is not None:
+                            cloud_blocked_stop = True
+                            break
+
                 if cloud_blocked_stop:
                     break
 
                 if page_found_cands == 0:
                     empty_pages += 1
+                    if g_key and total < crit.limit:
+                        collect_with_gemini()
+                        break
                     if total == 0 and len(seen) == 0 and empty_pages >= 2:
                         logger.warning("Stopping early: 2 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
                         break
                 else:
                     empty_pages = 0
+
+            if total < crit.limit and not self.stop_requested.is_set() and last_credit_error is None and g_key and not cloud_blocked_stop:
+                collect_with_gemini()
 
             if total == 0 and last_credit_error is not None:
                 raise last_credit_error

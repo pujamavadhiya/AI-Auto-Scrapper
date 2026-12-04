@@ -1178,7 +1178,7 @@ def _run_collector_thread(
         final_status = "stopped" if collector.stop_requested.is_set() else "completed"
         task["status"] = final_status
         task["progressMessage"] = (
-            "Completed with 0 leads found. Free search engines may be rate-limited or filters too narrow — configure a Serper.dev / SerpApi key in Settings or broaden your location/keywords."
+            "Completed with 0 leads found. Please verify your Gemini API key in Settings or broaden your location/keywords."
             if len(rows) == 0
             else (
                 f"Done! Exactly {len(rows)} verified profiles cleaned with Gemini AI and saved to your history."
@@ -1210,7 +1210,7 @@ def _run_collector_thread(
             logger.warning(f"Error persisting final search history: {db_err}")
 
     except (CreditLimitError, CollectorCreditError) as ce:
-        prov = getattr(ce, "provider", None) or "serpapi"
+        prov = getattr(ce, "provider", None) or "gemini"
         err_msg = getattr(ce, "message", None) or str(ce)
         task["status"] = "out_of_credits"
         task["provider"] = prov
@@ -1248,8 +1248,6 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
 
     verify_gemini = bool(payload.verifyWithGemini) if payload.verifyWithGemini is not None else True
     gemini_key = (payload.geminiApiKey or payload.gemini_api_key or user_keys.get("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")).strip()
-    serpapi_k = (payload.serpapiKey or payload.serpapi_key or user_keys.get("serpapi_key", "") or os.environ.get("SERPAPI_KEY", "")).strip()
-    serper_k = (payload.serperKey or payload.serper_key or user_keys.get("serper_key", "") or os.environ.get("SERPER_API_KEY", "")).strip()
 
     cfg = CollectorConfig(
         keywords=clean_kws,
@@ -1262,8 +1260,8 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
         enrich_company=bool(payload.enrichCompany),
         delay_range=(0.4, 0.9),
         gemini_api_key=gemini_key,
-        serper_api_key=serper_k,
-        serpapi_key=serpapi_k,
+        serper_api_key="",
+        serpapi_key="",
     )
 
     city_suffix = f" in {payload.city}" if payload.city else (f" ({payload.country})" if payload.country else "")
