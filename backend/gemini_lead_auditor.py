@@ -224,6 +224,49 @@ Do not include conversational text or explanations."""
     return result
 
 
+def sanitize_lead_columns(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Pure-Python rule-based column sanitization fallback so Name, Title, Company,
+    and Location remain clean even when GEMINI_API_KEY is not configured.
+    """
+    out = dict(record)
+    raw_name = str(out.get("Decision maker name") or out.get("Full name") or "").strip()
+    raw_title = str(out.get("Decision maker title") or out.get("Title") or "").strip()
+    raw_company = str(out.get("Company name") or "").strip()
+    raw_loc = str(out.get("Headquarters") or out.get("Location") or "").strip()
+
+    # 1. Clean person name: strip LinkedIn suffixes, pronouns, degrees, and trailing company/title delimiters
+    clean_name = re.sub(r"\s*[|\-\u2013]\s*LinkedIn.*$", "", raw_name, flags=re.I)
+    clean_name = re.sub(r"\((?:he/him|she/her|they/them)[^)]*\)", "", clean_name, flags=re.I)
+    clean_name = re.sub(r",\s*(?:MBA|Ph\.?D\.?|MD|CPA|PMP|Esq\.?|CFA|MSc|BSc)\b.*$", "", clean_name, flags=re.I)
+    clean_name = re.split(r"\s+[-\u2013|•·]\s+", clean_name)[0].strip(" ,.-|")
+
+    # 2. Clean title: strip trailing "at/@ Company", double-dash taglines, ellipses, and marketing fluff
+    clean_title = re.sub(r"\s*[|\-\u2013]\s*LinkedIn.*$", "", raw_title, flags=re.I)
+    clean_title = re.split(r"\s+(?:at|@)\s+[A-Z0-9].*$|\s+[|•·]\s+|\s+--\s+|\.\.\.", clean_title)[0].strip(" ,.-|")
+
+    # 3. Clean company name: strip LinkedIn suffix and tagline separators
+    clean_company = re.sub(r"\s*[|\-\u2013]\s*LinkedIn.*$", "", raw_company, flags=re.I)
+    clean_company = re.split(r"\s+[|•·]\s+", clean_company)[0].strip(" ,.-|")
+
+    # 4. Clean location: strip connection/follower counts and non-geo noise
+    clean_loc = re.sub(r"\b\d+\+?\s*(?:connections|followers)\b.*$", "", raw_loc, flags=re.I)
+    clean_loc = re.split(r"\s*[|•·]\s*", clean_loc)[0].strip(" ,.-|")
+
+    if clean_name:
+        out["Decision maker name"] = clean_name
+        out["Full name"] = clean_name
+    if clean_title:
+        out["Decision maker title"] = clean_title
+        out["Title"] = clean_title
+    if clean_company:
+        out["Company name"] = clean_company
+    if clean_loc:
+        out["Headquarters"] = clean_loc
+        out["Location"] = clean_loc
+    return out
+
+
 def audit_leads_with_gemini(
     records: List[Dict[str, Any]],
     api_key: Optional[str] = None,
@@ -237,21 +280,23 @@ def audit_leads_with_gemini(
       - Designation column contains ONLY title.
       - Location column contains ONLY geographic location.
       - Company name contains ONLY company.
+    Falls back to pure-Python rule sanitization when GEMINI_API_KEY is absent.
     """
-    key = get_gemini_api_key(api_key)
-    if not key:
-        logger.warning("GEMINI_API_KEY is not set. Skipping Gemini lead verification.")
-        return records
-
     total = len(records)
     if total == 0:
         return []
+
+    base_sanitized = [sanitize_lead_columns(r) for r in records]
+    key = get_gemini_api_key(api_key)
+    if not key:
+        logger.warning("GEMINI_API_KEY is not set. Using pure-Python column sanitization.")
+        return base_sanitized
 
     logger.info(f"Auditing {total} leads with Gemini AI (batch size {batch_size})...")
     all_cleaned: List[Dict[str, Any]] = []
 
     for i in range(0, total, batch_size):
-        chunk = records[i:i + batch_size]
+        chunk = base_sanitized[i:i + batch_size]
         msg = f"Auditing leads {i + 1} to {min(i + batch_size, total)} of {total} with Gemini AI..."
         if on_progress:
             on_progress(min(i + batch_size, total), total, msg)

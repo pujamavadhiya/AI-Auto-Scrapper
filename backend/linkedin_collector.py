@@ -42,16 +42,14 @@ except ImportError:
 
 try:
     from backend.gemini_query_expander import (
-        expand_criteria_with_gemini,
+        get_rule_based_fallback,
         verify_company_industry_smart,
-        extract_leads_with_gemini_model,
         CollectorCreditError,
     )
 except ImportError:
     from gemini_query_expander import (
-        expand_criteria_with_gemini,
+        get_rule_based_fallback,
         verify_company_industry_smart,
-        extract_leads_with_gemini_model,
         CollectorCreditError,
     )
 
@@ -227,16 +225,14 @@ class Criteria:
     def __post_init__(self):
         self.keywords = self.keywords or list(self.industries)
 
-        # Gemini AI-powered criteria expansion & semantic normalization
-        g_key = (self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+        # Pure Python rule-based criteria expansion & location normalization (zero API keys needed for scraping)
         try:
-            exp = expand_criteria_with_gemini(
+            exp = get_rule_based_fallback(
                 keywords=self.keywords,
                 city=self.city,
                 state=self.state,
                 country=self.country,
                 titles=self.titles,
-                api_key=g_key,
             )
             if exp.get("canonical_city"):
                 self.city = exp["canonical_city"]
@@ -1153,61 +1149,6 @@ class KeywordLinkedInCollector:
             time.sleep(random.uniform(*crit.signature().get("delay", (0.5, 1.2))))
             return res
 
-        g_key = (crit.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
-        collected_company_names: List[str] = []
-
-        def collect_with_gemini():
-            nonlocal total, last_credit_error
-            if not g_key or total >= crit.limit or self.stop_requested.is_set():
-                return
-            max_rounds = max(3, (crit.limit // 8) + 2)
-            for round_idx in range(max_rounds):
-                if total >= crit.limit or self.stop_requested.is_set():
-                    break
-                need = min(12, crit.limit - total)
-                self.emit("query_start", {
-                    "query": f"Researching & extracting verified {', '.join(crit.keywords)} leads with Gemini AI model (batch {round_idx + 1}, progress: {total}/{crit.limit})...",
-                    "engine": "gemini (AI model)",
-                })
-                try:
-                    ai_rows = extract_leads_with_gemini_model(
-                        keywords=crit.keywords,
-                        city=crit.city,
-                        state=crit.state,
-                        country=crit.country,
-                        titles=crit.titles,
-                        size_range=self.config.company_size_filter,
-                        count=need,
-                        exclude_companies=collected_company_names,
-                        api_key=g_key,
-                    )
-                except CollectorCreditError as gce:
-                    last_credit_error = gce
-                    logger.warning(f"Gemini credit/quota error during extraction: {gce.message}")
-                    break
-                if not ai_rows:
-                    break
-                added_round = 0
-                for row_data in ai_rows:
-                    if total >= crit.limit or self.stop_requested.is_set():
-                        break
-                    cname = str(row_data.get("Company name") or "").strip()
-                    ck = lpc.norm_company(cname)
-                    if not ck or ck in seen:
-                        continue
-                    seen.add(ck)
-                    collected_company_names.append(cname)
-                    self.collected_rows.append(row_data)
-                    total += 1
-                    added_round += 1
-                    self.emit("profile_found", {
-                        "profile": row_data,
-                        "collectedCount": total,
-                        "target": crit.limit,
-                    })
-                if added_round == 0:
-                    break
-
         try:
             empty_pages = 0
             all_none_batches = 0
@@ -1333,7 +1274,6 @@ class KeywordLinkedInCollector:
                             }
 
                             self.collected_rows.append(row_data)
-                            collected_company_names.append(str(row_data.get("Company name") or c["name"]))
                             total += 1
 
                             self.emit("profile_found", {
@@ -1342,29 +1282,16 @@ class KeywordLinkedInCollector:
                                 "target": crit.limit,
                             })
 
-                    if g_key and total == 0 and len(seen) == 0 and start == 0:
-                        logger.info("Batch 1 of free search yielded 0 candidates; switching to Gemini AI model extraction.")
-                        collect_with_gemini()
-                        if total >= crit.limit or last_credit_error is not None:
-                            cloud_blocked_stop = True
-                            break
-
                 if cloud_blocked_stop:
                     break
 
                 if page_found_cands == 0:
                     empty_pages += 1
-                    if g_key and total < crit.limit:
-                        collect_with_gemini()
-                        break
-                    if total == 0 and len(seen) == 0 and empty_pages >= 2:
-                        logger.warning("Stopping early: 2 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
+                    if total == 0 and len(seen) == 0 and empty_pages >= 3:
+                        logger.warning("Stopping early: 3 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
                         break
                 else:
                     empty_pages = 0
-
-            if total < crit.limit and not self.stop_requested.is_set() and last_credit_error is None and g_key and not cloud_blocked_stop:
-                collect_with_gemini()
 
             if total == 0 and last_credit_error is not None:
                 raise last_credit_error

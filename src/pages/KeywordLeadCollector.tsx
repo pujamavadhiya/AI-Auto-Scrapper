@@ -882,7 +882,7 @@ export const KeywordLeadCollector: React.FC = () => {
           <div className="flex-1">
             <div className="font-bold text-sm text-amber-950">No Leads Matched These Criteria</div>
             <p className="text-amber-800 mt-0.5 leading-relaxed">
-              {progressMessage || 'Free search engines are currently rate-limited. Verify your Gemini AI API key in Settings or broaden your city/keywords.'}
+              {progressMessage || 'Free search engines may be temporarily rate-limited or filters too narrow. Try broadening your city or keywords and re-running.'}
             </p>
           </div>
         </div>

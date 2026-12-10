@@ -198,11 +198,11 @@ def search_ddg(query, page):
     try:
         clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
         res = []
-        backends = ('duckduckgo',) if _HAS_DDGS_V9 else ('html', 'lite')
+        backends = ('duckduckgo', 'brave') if _HAS_DDGS_V9 else ('html', 'lite')
         last_err = None
         for backend_name in backends:
             try:
-                d = DDGS(timeout=4)
+                d = DDGS(timeout=5)
                 res = list(d.text(clean_q, backend=backend_name, max_results=10))
                 if res:
                     break

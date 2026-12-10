@@ -54,7 +54,7 @@ from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_
 from social_media_scraper import SocialMediaScraper
 from decision_maker_finder import DecisionMakerFinder, CreditLimitError
 from leadocean_enricher import LeadOceanEnricher, load_config as load_leadocean_config
-from gemini_lead_auditor import audit_leads_with_gemini, get_gemini_api_key, call_gemini_api, GeminiCreditError
+from gemini_lead_auditor import audit_leads_with_gemini, sanitize_lead_columns, get_gemini_api_key, call_gemini_api, GeminiCreditError
 
 app = FastAPI(title="AI Auto Scrapper API", version="1.0.0")
 
@@ -1134,7 +1134,10 @@ def _run_collector_thread(
         for r in rows:
             r["Profile URL"] = clean_linkedin_url(r.get("Profile URL", ""), r.get("Full name", ""), r.get("Company name", ""))
 
-        # Gemini AI Verification & Column Normalization
+        # Pure-Python column sanitization first so Name/Title/Company/Location are clean even without Gemini
+        rows = [sanitize_lead_columns(r) for r in rows]
+
+        # Gemini AI Verification & Column Normalization (sanitization ONLY — never used to search leads)
         if verify_with_gemini and rows:
             g_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
             if g_key:
@@ -1151,13 +1154,14 @@ def _run_collector_thread(
                     )
                     if cleaned_rows:
                         rows = cleaned_rows
-                        task["geminiVerified"] = True
-                        on_event({
-                            "type": "gemini_verification_done",
-                            "message": f"Gemini AI verified and normalized all {len(rows)} records successfully.",
-                        })
+                        task["geminiVerified"] = any(r.get("Gemini Verified") == "Yes" for r in rows)
+                        if task["geminiVerified"]:
+                            on_event({
+                                "type": "gemini_verification_done",
+                                "message": f"Gemini AI verified and normalized all {len(rows)} records successfully.",
+                            })
                 except Exception as ge:
-                    logger.warning(f"Gemini verification error: {ge}")
+                    logger.warning(f"Gemini column sanitization fallback to Python cleaner: {ge}")
 
         task["records"] = rows
         task["totalCollected"] = len(rows)
@@ -1178,7 +1182,7 @@ def _run_collector_thread(
         final_status = "stopped" if collector.stop_requested.is_set() else "completed"
         task["status"] = final_status
         task["progressMessage"] = (
-            "Completed with 0 leads found. Please verify your Gemini API key in Settings or broaden your location/keywords."
+            "Completed with 0 leads found. Free search engines may be temporarily rate-limited or your filters too narrow — try broadening your location or keywords."
             if len(rows) == 0
             else (
                 f"Done! Exactly {len(rows)} verified profiles cleaned with Gemini AI and saved to your history."
@@ -1259,7 +1263,7 @@ def start_keyword_collector(payload: StartCollectorPayload, authorization: Optio
         company_size_filter=payload.companySize or "all",
         enrich_company=bool(payload.enrichCompany),
         delay_range=(0.4, 0.9),
-        gemini_api_key=gemini_key,
+        gemini_api_key="",
         serper_api_key="",
         serpapi_key="",
     )
