@@ -156,7 +156,20 @@ def parse_bing_html(html):
 
 
 _bing = requests.Session()
-_bing_primp = _primp.Client(timeout=8) if _primp is not None else None
+
+
+def _make_primp_client():
+    if _primp is None:
+        return None
+    for imp in ("chrome_145", "chrome_144", "chrome_133", "chrome_128", "firefox_135"):
+        try:
+            return _primp.Client(impersonate=imp, timeout=8)
+        except Exception:
+            continue
+    return None
+
+
+_bing_primp = _make_primp_client()
 
 
 def _bing_fetch(query, page):
@@ -168,7 +181,9 @@ def _bing_fetch(query, page):
             if r.status_code in (403, 429) or 'captcha' in r.text.lower()[:5000]:
                 raise Blocked(f'bing {r.status_code}')
             if r.status_code == 200:
-                return parse_bing_html(r.text)
+                parsed = parse_bing_html(r.text)
+                if parsed:
+                    return parsed
         except Blocked:
             raise
         except Exception:
@@ -195,7 +210,7 @@ def search_bing(query, page):
 
 DELAY_RANGE = (0.5, 1.5)                 # seconds each worker pauses after a search (random)
 WORKERS = 3                          # parallel searches (1 = slowest/safest, 4-5 = faster but more blocks)
-ENGINES = ['yahoo', 'bing', 'ddg']   # tried in rotation; falls back if one is blocked
+ENGINES = ['yahoo', 'bing']          # Yahoo (ddgs/primp) + Bing (Chrome TLS primp / requests) in rotation; DDG fallback in search_ddg
 
 
 def search_yahoo(query, page):

@@ -1287,8 +1287,8 @@ class KeywordLinkedInCollector:
 
                 if page_found_cands == 0:
                     empty_pages += 1
-                    if total == 0 and len(seen) == 0 and empty_pages >= 3:
-                        logger.warning("Stopping early: 3 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
+                    if total == 0 and len(seen) == 0 and empty_pages >= 2:
+                        logger.warning("Stopping early: 2 consecutive search pages yielded 0 LinkedIn candidates across all engines.")
                         break
                 else:
                     empty_pages = 0
