@@ -63,6 +63,7 @@ export const Settings: React.FC = () => {
         geminiApiKey: authKeys.gemini_api_key || prev.geminiApiKey,
         leadoceanApiKey: authKeys.leadocean_api_key || prev.leadoceanApiKey,
         leadoceanEndpoint: authKeys.leadocean_endpoint || prev.leadoceanEndpoint,
+        wizleadsApiKey: authKeys.wizleads_api_key || prev.wizleadsApiKey,
         defaultDecisionMakerEngine: authKeys.default_engine || prev.defaultDecisionMakerEngine,
         openAiApiKey: authKeys.openai_api_key || prev.openAiApiKey,
       }));
@@ -243,6 +244,11 @@ export const Settings: React.FC = () => {
     if (updated.leadoceanEndpoint !== undefined) {
       backendKeys.leadoceanEndpoint = updated.leadoceanEndpoint;
       backendKeys.leadocean_endpoint = updated.leadoceanEndpoint;
+    }
+    if (updated.wizleadsApiKey !== undefined) {
+      backendKeys.wizleadsApiKey = updated.wizleadsApiKey;
+      backendKeys.wizleads_api_key = updated.wizleadsApiKey;
+      backendKeys.wizleadsKey = updated.wizleadsApiKey;
     }
     if (updated.defaultDecisionMakerEngine !== undefined) {
       backendKeys.defaultEngine = updated.defaultDecisionMakerEngine;
@@ -708,19 +714,66 @@ export const Settings: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* LeadOcean Phone & Email Enricher Settings */}
+      {/* Email & Phone Enrichment API Settings (LeadOcean or WizLeads - Mutually Exclusive) */}
       <Card>
         <CardHeader className="p-5 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <Key className="w-4 h-4 text-emerald-600" />
-            <CardTitle className="text-base">LeadOcean Email & Phone Enrichment API</CardTitle>
+            <CardTitle className="text-base">Email & Phone Enrichment API (LeadOcean / WizLeads)</CardTitle>
           </div>
           <CardDescription className="text-xs">
-            Connect your LeadOcean API key to enrich leads with verified corporate emails and direct phone numbers.
+            Select a single active provider for Email & Phone Number Finder (you cannot use both at the same time): LeadOcean extracts Email + Phone, while WizLeads extracts Email IDs only.
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="p-5 space-y-4">
+        <CardContent className="p-5 space-y-5">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-800">
+              Active Contact Enrichment Provider (Select One)
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label
+                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                  (settings.defaultContactProvider || 'leadocean') === 'leadocean'
+                    ? 'border-emerald-500 bg-emerald-50/70 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="settingsContactProvider"
+                  checked={(settings.defaultContactProvider || 'leadocean') === 'leadocean'}
+                  onChange={() => handleUpdate({ defaultContactProvider: 'leadocean' })}
+                  className="mt-0.5 accent-emerald-600"
+                />
+                <div>
+                  <div className="text-xs font-bold text-slate-900">LeadOcean (Email + Phone)</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Extracts both corporate Email IDs and Phone Numbers.</div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                  settings.defaultContactProvider === 'wizleads'
+                    ? 'border-indigo-500 bg-indigo-50/70 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="settingsContactProvider"
+                  checked={settings.defaultContactProvider === 'wizleads'}
+                  onChange={() => handleUpdate({ defaultContactProvider: 'wizleads' })}
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <div>
+                  <div className="text-xs font-bold text-slate-900">WizLeads (Email ID Only)</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Extracts verified Work/Personal Email IDs only (no phone).</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-800">
@@ -745,11 +798,38 @@ export const Settings: React.FC = () => {
                 className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-white"
               />
               <p className="text-[11px] text-slate-500">
-                Stored in <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">.env</code> as <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">LEADOCEAN_API_KEY</code>.
+                Used when LeadOcean is selected. Stored as <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">LEADOCEAN_API_KEY</code>.
               </p>
             </div>
 
             <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-800">
+                WizLeads API Key (Email ID Only)
+              </label>
+              <input
+                type="password"
+                value={settings.wizleadsApiKey || ''}
+                onChange={(e) => {
+                  const key = e.target.value.trim();
+                  handleUpdate({ wizleadsApiKey: key });
+                  const apiBase = getApiBaseUrl();
+                  if (apiBase) {
+                    fetch(`${apiBase}/api/wizleads/config`, {
+                      method: 'POST',
+                      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+                      body: JSON.stringify({ apiKey: key }),
+                    }).catch(() => {});
+                  }
+                }}
+                placeholder="Enter WizLeads x-api-key"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+              />
+              <p className="text-[11px] text-slate-500">
+                Used when WizLeads is selected. Stored as <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">WIZLEADS_API_KEY</code>.
+              </p>
+            </div>
+
+            <div className="space-y-1.5 md:col-span-2">
               <label className="block text-xs font-semibold text-slate-800">
                 LeadOcean Endpoint URL
               </label>

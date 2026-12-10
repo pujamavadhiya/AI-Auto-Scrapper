@@ -87,6 +87,8 @@ export interface ResearchConfig {
   serpApiKey?: string;
   serpapiKey?: string;
   leadoceanApiKey?: string;
+  wizleadsApiKey?: string;
+  contactProvider?: 'leadocean' | 'wizleads';
   apiKey?: string;
 }
 
@@ -158,6 +160,8 @@ export interface AppSettings {
   serpApiKey?: string;
   serperApiKey?: string;
   defaultDecisionMakerEngine?: 'serpapi' | 'serper';
+  defaultContactProvider?: 'leadocean' | 'wizleads';
   leadoceanApiKey?: string;
   leadoceanEndpoint?: string;
+  wizleadsApiKey?: string;
 }

@@ -45,7 +45,7 @@ export const ContactFinder: React.FC = () => {
   const [records, setRecords] = useState<EnrichmentRecord[]>([]);
   const [parsedFile, setParsedFile] = useState<ParsedFileResult | null>(null);
 
-  // Active LeadOcean API key state
+  // Active LeadOcean & WizLeads API key state (mutually exclusive provider selection)
   const [leadoceanApiKey, setLeadoceanApiKey] = useState<string>(() => {
     return (
       storageService.getSettings()?.leadoceanApiKey ||
@@ -55,16 +55,40 @@ export const ContactFinder: React.FC = () => {
     );
   });
 
+  const [wizleadsApiKey, setWizleadsApiKey] = useState<string>(() => {
+    return (
+      storageService.getSettings()?.wizleadsApiKey ||
+      authKeys?.wizleads_api_key ||
+      authKeys?.wizleadsApiKey ||
+      ''
+    );
+  });
+
+  const [contactProvider, setContactProvider] = useState<'leadocean' | 'wizleads'>(() => {
+    return storageService.getSettings()?.defaultContactProvider === 'wizleads' ? 'wizleads' : 'leadocean';
+  });
+
+  const handleSelectProvider = (provider: 'leadocean' | 'wizleads') => {
+    setContactProvider(provider);
+    storageService.saveSettings({ defaultContactProvider: provider });
+    setOutOfCredits(null);
+  };
+
   useEffect(() => {
-    const key = authKeys?.leadocean_api_key || authKeys?.leadoceanApiKey;
-    if (key) {
-      setLeadoceanApiKey(key);
+    const loKey = authKeys?.leadocean_api_key || authKeys?.leadoceanApiKey;
+    if (loKey) {
+      setLeadoceanApiKey(loKey);
     }
-  }, [authKeys?.leadocean_api_key, authKeys?.leadoceanApiKey]);
+    const wlKey = authKeys?.wizleads_api_key || authKeys?.wizleadsApiKey;
+    if (wlKey) {
+      setWizleadsApiKey(wlKey);
+    }
+  }, [authKeys?.leadocean_api_key, authKeys?.leadoceanApiKey, authKeys?.wizleads_api_key, authKeys?.wizleadsApiKey]);
 
   // Out of credits tracking state
   const [outOfCredits, setOutOfCredits] = useState<{
     active: boolean;
+    provider: 'leadocean' | 'wizleads';
     message: string;
     newApiKey: string;
   } | null>(null);
@@ -95,12 +119,21 @@ export const ContactFinder: React.FC = () => {
     engine: 'LeadOcean Email & Phone Enricher',
   });
 
+  const [wizleadsStatus, setWizleadsStatus] = useState<{
+    hasApiKey: boolean;
+    keyPreview: string;
+  }>({
+    hasApiKey: false,
+    keyPreview: 'missing',
+  });
+
   // Config tab form
   const [configForm, setConfigForm] = useState({
     apiKey: '',
     url: 'https://api.leadocean.io/v1/people/enrich',
     authName: 'x-api-key',
   });
+  const [wizleadsKeyInput, setWizleadsKeyInput] = useState('');
   const [configSaveNotice, setConfigSaveNotice] = useState<string | null>(null);
 
   // Copied indicator state
@@ -136,16 +169,17 @@ export const ContactFinder: React.FC = () => {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Query backend LeadOcean config on mount
+  // Query backend LeadOcean & WizLeads config on mount
   const refreshServerConfig = async () => {
     const apiBase = getApiBaseUrl();
     if (!apiBase) return;
     try {
-      const res = await fetch(`${apiBase}/api/leadocean/config`, {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const [loRes, wlRes] = await Promise.all([
+        fetch(`${apiBase}/api/leadocean/config`, { headers: getAuthHeaders() }),
+        fetch(`${apiBase}/api/wizleads/config`, { headers: getAuthHeaders() }),
+      ]);
+      if (loRes.ok) {
+        const data = await loRes.json();
         setServerConfig({
           hasApiKey: !!data.hasApiKey,
           keyPreview: data.keyPreview || 'missing',
@@ -159,8 +193,15 @@ export const ContactFinder: React.FC = () => {
           authName: data.authName || 'x-api-key',
         });
       }
+      if (wlRes.ok) {
+        const wdata = await wlRes.json();
+        setWizleadsStatus({
+          hasApiKey: !!wdata.hasApiKey,
+          keyPreview: wdata.keyPreview || 'missing',
+        });
+      }
     } catch (e) {
-      console.warn('Could not query LeadOcean config:', e);
+      console.warn('Could not query provider config:', e);
     }
   };
 
@@ -170,46 +211,74 @@ export const ContactFinder: React.FC = () => {
 
   const handleSaveConfig = async () => {
     const key = configForm.apiKey.trim();
+    const wlKey = wizleadsKeyInput.trim();
     const url = configForm.url.trim();
     const authName = configForm.authName.trim();
 
-    if (key) {
-      setLeadoceanApiKey(key);
-      storageService.saveSettings({ leadoceanApiKey: key });
-      try {
-        await updateKeys({ leadocean_api_key: key, leadoceanApiKey: key });
-      } catch (e) {
-        console.warn('Failed to update auth keys:', e);
+    if (contactProvider === 'leadocean') {
+      if (key) {
+        setLeadoceanApiKey(key);
+        storageService.saveSettings({ leadoceanApiKey: key });
+        try {
+          await updateKeys({ leadocean_api_key: key, leadoceanApiKey: key });
+        } catch (e) {
+          console.warn('Failed to update auth keys:', e);
+        }
       }
-    }
-    if (url) {
-      storageService.saveSettings({ leadoceanEndpoint: url });
+      if (url) {
+        storageService.saveSettings({ leadoceanEndpoint: url });
+        try {
+          await updateKeys({ leadocean_endpoint: url, leadoceanEndpoint: url });
+        } catch (e) {
+          console.warn('Failed to update auth endpoint:', e);
+        }
+      }
+    } else if (wlKey) {
+      setWizleadsApiKey(wlKey);
+      storageService.saveSettings({ wizleadsApiKey: wlKey });
       try {
-        await updateKeys({ leadocean_endpoint: url, leadoceanEndpoint: url });
+        await updateKeys({ wizleads_api_key: wlKey, wizleadsApiKey: wlKey });
       } catch (e) {
-        console.warn('Failed to update auth endpoint:', e);
+        console.warn('Failed to update WizLeads auth key:', e);
       }
     }
 
     const apiBase = getApiBaseUrl();
     if (!apiBase) return;
     try {
-      const res = await fetch(`${apiBase}/api/leadocean/config`, {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          apiKey: key || undefined,
-          url: url || undefined,
-          authName: authName || undefined,
-        }),
-      });
-      if (res.ok) {
-        setConfigSaveNotice('LeadOcean settings updated successfully!');
+      let ok = false;
+      if (contactProvider === 'wizleads') {
+        const res = await fetch(`${apiBase}/api/wizleads/config`, {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ apiKey: wlKey || undefined }),
+        });
+        ok = res.ok;
+        if (ok) setWizleadsKeyInput('');
+      } else {
+        const res = await fetch(`${apiBase}/api/leadocean/config`, {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            apiKey: key || undefined,
+            url: url || undefined,
+            authName: authName || undefined,
+          }),
+        });
+        ok = res.ok;
+      }
+      if (ok) {
+        setConfigSaveNotice(
+          contactProvider === 'wizleads'
+            ? 'WizLeads (Email ID Only) settings updated successfully!'
+            : 'LeadOcean settings updated successfully!'
+        );
         await refreshServerConfig();
         if (outOfCredits?.active) {
           setOutOfCredits(null);
+          const resumeKey = contactProvider === 'wizleads' ? wlKey : key;
           setTimeout(() => {
-            handleResumeEnrichment(key);
+            handleResumeEnrichment(resumeKey);
           }, 300);
         }
         setTimeout(() => setConfigSaveNotice(null), 3000);
@@ -449,8 +518,9 @@ export const ContactFinder: React.FC = () => {
     targetRecords?: EnrichmentRecord[],
     overrideKey?: string
   ) => {
-    const effectiveKey = (
-      overrideKey ||
+    const activeProvider = contactProvider;
+    const effectiveLoKey = (
+      (activeProvider === 'leadocean' ? overrideKey : '') ||
       leadoceanApiKey ||
       storageService.getSettings()?.leadoceanApiKey ||
       authKeys?.leadocean_api_key ||
@@ -458,9 +528,29 @@ export const ContactFinder: React.FC = () => {
       ''
     ).trim();
 
-    if (!effectiveKey && !serverConfig.hasApiKey) {
+    const effectiveWlKey = (
+      (activeProvider === 'wizleads' ? overrideKey : '') ||
+      wizleadsApiKey ||
+      storageService.getSettings()?.wizleadsApiKey ||
+      authKeys?.wizleads_api_key ||
+      authKeys?.wizleadsApiKey ||
+      ''
+    ).trim();
+
+    if (activeProvider === 'wizleads' && !effectiveWlKey && !wizleadsStatus.hasApiKey) {
       setOutOfCredits({
         active: true,
+        provider: 'wizleads',
+        message: 'WizLeads API key is missing. Please enter your WizLeads API key to scrape Email IDs.',
+        newApiKey: '',
+      });
+      return;
+    }
+
+    if (activeProvider === 'leadocean' && !effectiveLoKey && !serverConfig.hasApiKey) {
+      setOutOfCredits({
+        active: true,
+        provider: 'leadocean',
         message: 'LeadOcean API key is missing. Please enter your API key to begin contact enrichment.',
         newApiKey: '',
       });
@@ -481,8 +571,11 @@ export const ContactFinder: React.FC = () => {
     try {
       const activeConfig: ResearchConfig = {
         ...config,
-        leadoceanApiKey: effectiveKey || undefined,
-        apiKey: effectiveKey || undefined,
+        contactProvider: activeProvider,
+        findDirectPhones: activeProvider === 'leadocean',
+        leadoceanApiKey: activeProvider === 'leadocean' ? (effectiveLoKey || undefined) : undefined,
+        wizleadsApiKey: activeProvider === 'wizleads' ? (effectiveWlKey || undefined) : undefined,
+        apiKey: activeProvider === 'leadocean' ? (effectiveLoKey || undefined) : undefined,
       };
 
       const enrichedBatch = await contactFinderService.enrichBatch(
@@ -518,64 +611,88 @@ export const ContactFinder: React.FC = () => {
         records: enrichedBatch,
       });
     } catch (err: any) {
+      const errProv: 'leadocean' | 'wizleads' =
+        err.provider === 'wizleads' || activeProvider === 'wizleads' ? 'wizleads' : 'leadocean';
+      const errLabel = errProv === 'wizleads' ? 'WizLeads' : 'LeadOcean';
       if (err.name === 'AbortError') {
         setProgress((prev) => ({
           ...prev,
           isActive: false,
           status: 'cancelled',
-          stageMessage: 'LeadOcean enrichment cancelled.',
+          stageMessage: `${errLabel} enrichment cancelled.`,
         }));
       } else if (err.outOfCredits || err.isIpBlocked) {
         setProgress((prev) => ({
           ...prev,
           isActive: false,
           status: 'error',
-          stageMessage: err.isIpBlocked ? 'LeadOcean cloud access restricted.' : 'Halted: Key is invalid or out of credits.',
+          stageMessage: err.isIpBlocked ? 'LeadOcean cloud access restricted.' : `Halted: ${errLabel} key is invalid or out of credits.`,
         }));
         setOutOfCredits({
           active: true,
+          provider: errProv,
           message: err.message || 'Key is invalid, expired, or out of credits. All data fetched so far has been preserved.',
           newApiKey: '',
         });
       } else {
-        alert(`LeadOcean enrichment error: ${err.message}`);
+        alert(`${errLabel} enrichment error: ${err.message}`);
       }
     }
   };
 
   const handleResumeEnrichment = async (overrideApiKey?: string) => {
+    const prov = outOfCredits?.provider || contactProvider;
     let effectiveKey = (
       overrideApiKey ||
-      leadoceanApiKey ||
-      storageService.getSettings()?.leadoceanApiKey ||
-      authKeys?.leadocean_api_key ||
-      authKeys?.leadoceanApiKey ||
+      (prov === 'wizleads'
+        ? wizleadsApiKey || storageService.getSettings()?.wizleadsApiKey || authKeys?.wizleads_api_key || authKeys?.wizleadsApiKey
+        : leadoceanApiKey || storageService.getSettings()?.leadoceanApiKey || authKeys?.leadocean_api_key || authKeys?.leadoceanApiKey) ||
       ''
     ).trim();
 
     if (overrideApiKey && overrideApiKey.trim()) {
       effectiveKey = overrideApiKey.trim();
-      setLeadoceanApiKey(effectiveKey);
-      storageService.saveSettings({ leadoceanApiKey: effectiveKey });
-      try {
-        await updateKeys({ leadocean_api_key: effectiveKey, leadoceanApiKey: effectiveKey });
-      } catch (e) {
-        console.warn('Failed to update auth keys:', e);
-      }
-
-      const apiBase = getApiBaseUrl();
-      if (apiBase) {
+      if (prov === 'wizleads') {
+        setWizleadsApiKey(effectiveKey);
+        storageService.saveSettings({ wizleadsApiKey: effectiveKey });
         try {
-          const res = await fetch(`${apiBase}/api/leadocean/config`, {
-            method: 'POST',
-            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ apiKey: effectiveKey }),
-          });
-          if (res.ok) {
-            await refreshServerConfig();
-          }
+          await updateKeys({ wizleads_api_key: effectiveKey, wizleadsApiKey: effectiveKey });
         } catch (e) {
-          console.error('Failed to update API key on server:', e);
+          console.warn('Failed to update WizLeads auth keys:', e);
+        }
+        const apiBase = getApiBaseUrl();
+        if (apiBase) {
+          try {
+            const res = await fetch(`${apiBase}/api/wizleads/config`, {
+              method: 'POST',
+              headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ apiKey: effectiveKey }),
+            });
+            if (res.ok) await refreshServerConfig();
+          } catch (e) {
+            console.error('Failed to update WizLeads key on server:', e);
+          }
+        }
+      } else {
+        setLeadoceanApiKey(effectiveKey);
+        storageService.saveSettings({ leadoceanApiKey: effectiveKey });
+        try {
+          await updateKeys({ leadocean_api_key: effectiveKey, leadoceanApiKey: effectiveKey });
+        } catch (e) {
+          console.warn('Failed to update auth keys:', e);
+        }
+        const apiBase = getApiBaseUrl();
+        if (apiBase) {
+          try {
+            const res = await fetch(`${apiBase}/api/leadocean/config`, {
+              method: 'POST',
+              headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ apiKey: effectiveKey }),
+            });
+            if (res.ok) await refreshServerConfig();
+          } catch (e) {
+            console.error('Failed to update API key on server:', e);
+          }
         }
       }
     }
@@ -583,10 +700,10 @@ export const ContactFinder: React.FC = () => {
     setOutOfCredits(null);
 
     // Identify remaining pending/unenriched records to resume exactly where stopped
-    const remaining = records.filter(
-      (r) =>
-        r.enrichmentStatus === 'out_of_credits' ||
-        (!r.email && !r.phone && r.enrichmentStatus !== 'enriched')
+    const remaining = records.filter((r) =>
+      prov === 'wizleads'
+        ? r.enrichmentStatus === 'out_of_credits' || (!r.email && r.enrichmentStatus !== 'enriched')
+        : r.enrichmentStatus === 'out_of_credits' || (!r.email && !r.phone && r.enrichmentStatus !== 'enriched')
     );
 
     if (remaining.length === 0) {
@@ -616,9 +733,16 @@ export const ContactFinder: React.FC = () => {
     setTimeout(() => setCopiedId(null), 1800);
   };
 
-  const pendingCount = records.filter(
-    (r) => !r.email && !r.phone && r.enrichmentStatus !== 'enriched'
+  const pendingCount = records.filter((r) =>
+    contactProvider === 'wizleads'
+      ? !r.email && r.enrichmentStatus !== 'enriched'
+      : !r.email && !r.phone && r.enrichmentStatus !== 'enriched'
   ).length;
+
+  const activeProviderReady =
+    contactProvider === 'wizleads'
+      ? Boolean(wizleadsApiKey.trim() || wizleadsStatus.hasApiKey)
+      : Boolean(leadoceanApiKey.trim() || serverConfig.hasApiKey);
 
   return (
     <div className="space-y-6">
@@ -635,45 +759,98 @@ export const ContactFinder: React.FC = () => {
         totalRecordsCount={records.length}
       />
 
-      {/* LeadOcean Configuration Status Banner */}
-      <div className="p-4 rounded-xl border bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+      {/* Mutually Exclusive Provider Switcher & Status Banner */}
+      <div className="p-4 rounded-xl border bg-slate-900 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-md">
         <div className="flex items-start sm:items-center gap-3">
           <div
             className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-              serverConfig.hasApiKey ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
+              activeProviderReady ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
             }`}
           >
-            {serverConfig.hasApiKey ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
+            {activeProviderReady ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-white">LeadOcean Enrichment Engine</span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-sm text-white">
+                {contactProvider === 'wizleads'
+                  ? 'WizLeads Engine (Email ID Only)'
+                  : 'LeadOcean Engine (Email & Phone)'}
+              </span>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                  serverConfig.hasApiKey
+                  activeProviderReady
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                     : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                 }`}
               >
-                {serverConfig.hasApiKey ? 'API Key Active' : 'Key Missing'}
+                {activeProviderReady ? 'API Key Active' : 'Key Missing'}
               </span>
             </div>
             <div className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-3 font-mono">
               <span>
-                Endpoint: <span className="text-emerald-300">{serverConfig.url}</span>
+                Endpoint:{' '}
+                <span className="text-emerald-300">
+                  {contactProvider === 'wizleads' ? 'https://api.wizleads.io/email/find-email' : serverConfig.url}
+                </span>
               </span>
               <span>
                 Key:{' '}
                 <span className="text-slate-400">
-                  {serverConfig.hasApiKey ? serverConfig.keyPreview : 'None (Set LEADOCEAN_API_KEY)'}
+                  {contactProvider === 'wizleads'
+                    ? wizleadsStatus.hasApiKey
+                      ? wizleadsStatus.keyPreview
+                      : wizleadsApiKey
+                      ? 'configured'
+                      : 'None (Set WIZLEADS_API_KEY)'
+                    : serverConfig.hasApiKey
+                    ? serverConfig.keyPreview
+                    : leadoceanApiKey
+                    ? 'configured'
+                    : 'None (Set LEADOCEAN_API_KEY)'}
                 </span>
               </span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {!serverConfig.hasApiKey && (
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Strictly Exclusive 2-Option Selector: LeadOcean OR WizLeads */}
+          <div
+            role="radiogroup"
+            aria-label="Contact enrichment API provider"
+            className="inline-flex items-center p-1 rounded-lg bg-slate-800 border border-slate-700"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={contactProvider === 'leadocean'}
+              disabled={progress.isActive}
+              onClick={() => handleSelectProvider('leadocean')}
+              className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                contactProvider === 'leadocean'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-300 hover:text-white'
+              } disabled:opacity-60`}
+            >
+              LeadOcean (Email + Phone)
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={contactProvider === 'wizleads'}
+              disabled={progress.isActive}
+              onClick={() => handleSelectProvider('wizleads')}
+              className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                contactProvider === 'wizleads'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-300 hover:text-white'
+              } disabled:opacity-60`}
+            >
+              WizLeads (Email Only)
+            </button>
+          </div>
+
+          {!activeProviderReady && (
             <button
               type="button"
               onClick={() => setActiveTab('config')}
@@ -696,7 +873,7 @@ export const ContactFinder: React.FC = () => {
       {/* Out of Credits Alert Banner */}
       {outOfCredits?.active && (
         <OutOfCreditsBanner
-          providerName="LeadOcean"
+          providerName={outOfCredits.provider === 'wizleads' ? 'WizLeads (Email ID Only)' : 'LeadOcean'}
           message={outOfCredits.message}
           onSaveAndResume={(newKey) => handleResumeEnrichment(newKey)}
           onResume={() => handleResumeEnrichment()}
@@ -768,7 +945,7 @@ export const ContactFinder: React.FC = () => {
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            LeadOcean Settings
+            API Provider Settings
           </button>
         </div>
 
@@ -826,10 +1003,14 @@ export const ContactFinder: React.FC = () => {
               <Mail className="w-5 h-5 text-emerald-600" />
               <div>
                 <CardTitle className="text-base text-slate-900">
-                  Direct Decision Maker Email & Phone Lookup
+                  {contactProvider === 'wizleads'
+                    ? 'Direct Decision Maker Email Lookup (WizLeads)'
+                    : 'Direct Decision Maker Email & Phone Lookup (LeadOcean)'}
                 </CardTitle>
                 <CardDescription className="text-xs mt-0.5">
-                  Enter a prospect's details to query LeadOcean for verified email address and direct phone.
+                  {contactProvider === 'wizleads'
+                    ? "Enter a prospect's details to query WizLeads for verified Email IDs only (no phone numbers)."
+                    : "Enter a prospect's details to query LeadOcean for verified email address and direct phone."}
                 </CardDescription>
               </div>
             </div>
@@ -905,7 +1086,7 @@ export const ContactFinder: React.FC = () => {
                 className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
               >
                 <Search className="w-3.5 h-3.5 mr-1.5" />
-                Find Email & Phone Now
+                {contactProvider === 'wizleads' ? 'Find Email ID Now' : 'Find Email & Phone Now'}
               </Button>
             </div>
           </CardContent>
@@ -972,22 +1153,22 @@ export const ContactFinder: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: LeadOcean Settings */}
+      {/* TAB 4: API Provider Settings (Mutually Exclusive: LeadOcean or WizLeads) */}
       {activeTab === 'config' && (
         <Card className="border-slate-200 shadow-xs">
           <CardHeader className="p-5 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <Sliders className="w-5 h-5 text-emerald-600" />
               <div>
-                <CardTitle className="text-base text-slate-900">LeadOcean Provider Settings</CardTitle>
+                <CardTitle className="text-base text-slate-900">API Provider Settings (Select One Provider)</CardTitle>
                 <CardDescription className="text-xs mt-0.5">
-                  Configure API endpoint, authentication header, and request payload schema.
+                  Choose either <strong>LeadOcean</strong> (Email + Phone) or <strong>WizLeads</strong> (Email ID Only). You cannot select both at once.
                 </CardDescription>
               </div>
             </div>
           </CardHeader>
 
-          <CardContent className="p-5 space-y-4">
+          <CardContent className="p-5 space-y-5">
             {configSaveNotice && (
               <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -995,63 +1176,142 @@ export const ContactFinder: React.FC = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-800">
-                  LeadOcean API Key
-                </label>
+            {/* Mutually Exclusive Provider Radio Selector */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  contactProvider === 'leadocean'
+                    ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500/30'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
                 <input
-                  type="password"
-                  value={configForm.apiKey}
-                  onChange={(e) => setConfigForm({ ...configForm, apiKey: e.target.value })}
-                  placeholder={serverConfig.hasApiKey ? `Current: ${serverConfig.keyPreview}` : 'Enter LeadOcean API key'}
-                  className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+                  type="radio"
+                  name="contactProviderRadio"
+                  checked={contactProvider === 'leadocean'}
+                  onChange={() => handleSelectProvider('leadocean')}
+                  className="mt-0.5 accent-emerald-600"
                 />
-                <p className="text-[11px] text-slate-500">
-                  Stored securely in your backend <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">.env</code>.
-                </p>
-              </div>
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">LeadOcean API (Email + Phone)</span>
+                    <Badge variant={contactProvider === 'leadocean' ? 'success' : 'secondary'}>
+                      {contactProvider === 'leadocean' ? 'Selected' : 'Inactive'}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Extracts both Email IDs and direct Phone Numbers.
+                  </p>
+                </div>
+              </label>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-800">
-                  API Endpoint URL
-                </label>
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  contactProvider === 'wizleads'
+                    ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
                 <input
-                  type="text"
-                  value={configForm.url}
-                  onChange={(e) => setConfigForm({ ...configForm, url: e.target.value })}
-                  placeholder="https://api.leadocean.io/v1/people/enrich"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+                  type="radio"
+                  name="contactProviderRadio"
+                  checked={contactProvider === 'wizleads'}
+                  onChange={() => handleSelectProvider('wizleads')}
+                  className="mt-0.5 accent-indigo-600"
                 />
-                <p className="text-[11px] text-slate-500">
-                  Default: <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">https://api.leadocean.io/v1/people/enrich</code>
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-800">
-                  Authentication Header Name
-                </label>
-                <input
-                  type="text"
-                  value={configForm.authName}
-                  onChange={(e) => setConfigForm({ ...configForm, authName: e.target.value })}
-                  placeholder="x-api-key"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
-                />
-                <p className="text-[11px] text-slate-500">
-                  Usually <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">x-api-key</code> or <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">Authorization</code>
-                </p>
-              </div>
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">WizLeads API (Email ID Only)</span>
+                    <Badge variant={contactProvider === 'wizleads' ? 'info' : 'secondary'}>
+                      {contactProvider === 'wizleads' ? 'Selected' : 'Inactive'}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Extracts verified Work & Personal Email IDs only (no phone extraction).
+                  </p>
+                </div>
+              </label>
             </div>
+
+            {contactProvider === 'wizleads' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    WizLeads API Key (Email ID Only)
+                  </label>
+                  <input
+                    type="password"
+                    value={wizleadsKeyInput}
+                    onChange={(e) => setWizleadsKeyInput(e.target.value)}
+                    placeholder={wizleadsStatus.hasApiKey ? `Current: ${wizleadsStatus.keyPreview}` : 'Enter WizLeads x-api-key'}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Stored in <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">WIZLEADS_API_KEY</code>. LeadOcean is disabled while WizLeads is selected.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    LeadOcean API Key
+                  </label>
+                  <input
+                    type="password"
+                    value={configForm.apiKey}
+                    onChange={(e) => setConfigForm({ ...configForm, apiKey: e.target.value })}
+                    placeholder={serverConfig.hasApiKey ? `Current: ${serverConfig.keyPreview}` : 'Enter LeadOcean API key'}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Stored securely in your backend <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">.env</code>. WizLeads is disabled while LeadOcean is selected.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    API Endpoint URL
+                  </label>
+                  <input
+                    type="text"
+                    value={configForm.url}
+                    onChange={(e) => setConfigForm({ ...configForm, url: e.target.value })}
+                    placeholder="https://api.leadocean.io/v1/people/enrich"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Default: <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">https://api.leadocean.io/v1/people/enrich</code>
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Authentication Header Name
+                  </label>
+                  <input
+                    type="text"
+                    value={configForm.authName}
+                    onChange={(e) => setConfigForm({ ...configForm, authName: e.target.value })}
+                    placeholder="x-api-key"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Usually <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">x-api-key</code> or <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">Authorization</code>
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="pt-2 flex justify-end">
               <Button
                 size="sm"
                 onClick={handleSaveConfig}
-                className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                className={`text-xs text-white ${
+                  contactProvider === 'wizleads' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
               >
-                Save LeadOcean Settings
+                {contactProvider === 'wizleads' ? 'Save WizLeads Settings' : 'Save LeadOcean Settings'}
               </Button>
             </div>
           </CardContent>

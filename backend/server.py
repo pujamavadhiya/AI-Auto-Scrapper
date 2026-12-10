@@ -54,6 +54,7 @@ from linkedin_collector import CollectorConfig, KeywordLinkedInCollector, clean_
 from social_media_scraper import SocialMediaScraper
 from decision_maker_finder import DecisionMakerFinder, CreditLimitError
 from leadocean_enricher import LeadOceanEnricher, load_config as load_leadocean_config
+from wizleads_client import WizLeadsClient, WizLeadsCreditError
 from gemini_lead_auditor import audit_leads_with_gemini, sanitize_lead_columns, get_gemini_api_key, call_gemini_api, GeminiCreditError
 
 app = FastAPI(title="AI Auto Scrapper API", version="1.0.0")
@@ -123,7 +124,10 @@ class UpdateDecisionMakerConfigPayload(BaseModel):
 
 class ContactEnrichPayload(BaseModel):
     records: List[Dict[str, Any]]
+    provider: Optional[str] = "leadocean"  # Strictly single provider: "leadocean" (Email + Phone) OR "wizleads" (Email ID only)
     apiKey: Optional[str] = None
+    wizleadsApiKey: Optional[str] = None
+    wizleadsKey: Optional[str] = None
     delay: Optional[float] = 0.3
     overwrite: Optional[bool] = False
 
@@ -132,6 +136,10 @@ class UpdateLeadOceanConfigPayload(BaseModel):
     apiKey: Optional[str] = None
     url: Optional[str] = None
     authName: Optional[str] = None
+
+
+class UpdateWizLeadsConfigPayload(BaseModel):
+    apiKey: Optional[str] = None
 
 
 class LoginPayload(BaseModel):
@@ -154,6 +162,9 @@ class UserKeyUpdatePayload(BaseModel):
     apiKey: Optional[str] = None
     leadoceanEndpoint: Optional[str] = None
     leadocean_endpoint: Optional[str] = None
+    wizleadsApiKey: Optional[str] = None
+    wizleads_api_key: Optional[str] = None
+    wizleadsKey: Optional[str] = None
     url: Optional[str] = None
     apifyToken: Optional[str] = None
     apify_token: Optional[str] = None
@@ -2234,11 +2245,60 @@ def update_leadocean_config(payload: UpdateLeadOceanConfigPayload, authorization
     return {"status": "ok", "message": msg}
 
 
+@app.get("/api/wizleads/config")
+def get_wizleads_config(authorization: Optional[str] = Header(None)):
+    """Returns current WizLeads API key status for the authenticated user."""
+    user = get_current_user_optional(authorization)
+    user_keys = database.get_user_keys(user["id"]) if user else {}
+    api_key = (user_keys.get("wizleads_api_key", "") or os.environ.get("WIZLEADS_API_KEY", "")).strip()
+    is_set = bool(api_key and not api_key.startswith("your_"))
+    masked = (api_key[:6] + "..." + api_key[-4:]) if is_set and len(api_key) > 10 else ("configured" if is_set else "missing")
+    return {
+        "status": "ok",
+        "hasApiKey": is_set,
+        "keyPreview": masked,
+        "engine": "WizLeads Email ID Finder (Email ID Only)",
+        "user": user["email"] if user else None,
+    }
+
+
+@app.post("/api/wizleads/config")
+def update_wizleads_config(payload: UpdateWizLeadsConfigPayload, authorization: Optional[str] = Header(None)):
+    """Saves WizLeads API key for the current user and server environment."""
+    user = get_current_user_optional(authorization)
+    clean_key = (payload.apiKey or "").strip()
+    if clean_key:
+        os.environ["WIZLEADS_API_KEY"] = clean_key
+        if user:
+            database.update_user_keys(user["id"], {"wizleads_api_key": clean_key})
+        try:
+            env_file = ROOT_DIR / ".env"
+            lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
+            found = False
+            new_lines = []
+            for line in lines:
+                if line.startswith("WIZLEADS_API_KEY="):
+                    new_lines.append(f"WIZLEADS_API_KEY={clean_key}")
+                    found = True
+                else:
+                    new_lines.append(line)
+            if not found:
+                new_lines.append(f"WIZLEADS_API_KEY={clean_key}")
+            env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        except Exception as fe:
+            logger.warning(f"Could not persist WIZLEADS_API_KEY to .env: {fe}")
+
+    msg = f"WizLeads API key saved for {user['email']}." if user else "WizLeads API key updated successfully."
+    return {"status": "ok", "message": msg}
+
+
 @app.post("/api/enrich/contacts")
 def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] = Header(None)):
     """
-    Enriches candidate records with verified Email, Phone, and Enrich Status
-    using LeadOcean API.
+    Enriches candidate records using a single selected provider:
+    - "leadocean": LeadOcean API (Email ID + Phone Number)
+    - "wizleads": WizLeads API (Email ID ONLY)
+    Both providers cannot be selected at the same time.
     """
     records = payload.records
     if not records:
@@ -2247,53 +2307,101 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
     user = get_current_user_optional(authorization)
     user_keys = database.get_user_keys(user["id"]) if user else {}
 
-    if payload.apiKey is not None and payload.apiKey.strip():
-        api_key = payload.apiKey.strip()
-        if user:
-            database.update_user_keys(user["id"], {"leadocean_api_key": api_key})
-        os.environ["LEADOCEAN_API_KEY"] = api_key
-    else:
-        api_key = (
-            (user_keys.get("leadocean_api_key") or "").strip()
-            or os.environ.get("LEADOCEAN_API_KEY", "").strip()
+    provider_mode = (payload.provider or "leadocean").lower().strip()
+    if provider_mode not in ("leadocean", "wizleads"):
+        raise HTTPException(
+            status_code=400,
+            detail="Select either 'leadocean' (Email & Phone) or 'wizleads' (Email ID only). Both providers cannot be selected together.",
         )
+
     delay = payload.delay if payload.delay is not None else 0.3
     overwrite = bool(payload.overwrite)
 
-    if not api_key:
-        # Prompt user to enter their key, stop immediately so UI pauses and shows OutOfCreditsBanner
-        return {
-            "status": "out_of_credits",
-            "outOfCredits": True,
-            "provider": "leadocean",
-            "message": "LeadOcean API key is missing. Please enter your API key to begin contact enrichment.",
-            "results": [
-                {
-                    **dict(r),
-                    "enrichmentStatus": "out_of_credits",
-                    "notes": "LeadOcean API key is missing. Please enter your API key to begin.",
-                    "customFields": {
-                        **(r.get("customFields", {}) or {}),
-                        "Enrich Status": "out_of_credits",
-                    },
-                }
-                for r in records
-            ],
-        }
+    if provider_mode == "wizleads":
+        client_wl = (payload.wizleadsApiKey or payload.wizleadsKey or "").strip()
+        if not client_wl and payload.apiKey and payload.apiKey.strip():
+            client_wl = payload.apiKey.strip()
+        if client_wl:
+            wl_key = client_wl
+            if user:
+                database.update_user_keys(user["id"], {"wizleads_api_key": client_wl})
+            os.environ["WIZLEADS_API_KEY"] = client_wl
+        else:
+            wl_key = (
+                (user_keys.get("wizleads_api_key") or "").strip()
+                or os.environ.get("WIZLEADS_API_KEY", "").strip()
+            )
+        if not wl_key:
+            return {
+                "status": "out_of_credits",
+                "outOfCredits": True,
+                "provider": "wizleads",
+                "message": "WizLeads API key is missing. Please enter your WizLeads API key to scrape Email IDs.",
+                "results": [
+                    {
+                        **dict(r),
+                        "enrichmentStatus": "out_of_credits",
+                        "notes": "WizLeads API key is missing. Please enter your API key to begin.",
+                        "customFields": {
+                            **(r.get("customFields", {}) or {}),
+                            "Enrich Status": "out_of_credits",
+                        },
+                    }
+                    for r in records
+                ],
+            }
+        wl_client = WizLeadsClient(api_key=wl_key)
+        enricher = None
+        api_key = ""
+    else:
+        if payload.apiKey is not None and payload.apiKey.strip():
+            api_key = payload.apiKey.strip()
+            if user:
+                database.update_user_keys(user["id"], {"leadocean_api_key": api_key})
+            os.environ["LEADOCEAN_API_KEY"] = api_key
+        else:
+            api_key = (
+                (user_keys.get("leadocean_api_key") or "").strip()
+                or os.environ.get("LEADOCEAN_API_KEY", "").strip()
+            )
+        if not api_key:
+            return {
+                "status": "out_of_credits",
+                "outOfCredits": True,
+                "provider": "leadocean",
+                "message": "LeadOcean API key is missing. Please enter your API key to begin contact enrichment.",
+                "results": [
+                    {
+                        **dict(r),
+                        "enrichmentStatus": "out_of_credits",
+                        "notes": "LeadOcean API key is missing. Please enter your API key to begin.",
+                        "customFields": {
+                            **(r.get("customFields", {}) or {}),
+                            "Enrich Status": "out_of_credits",
+                        },
+                    }
+                    for r in records
+                ],
+            }
+        lo_endpoint = (user_keys.get("leadocean_endpoint") or "").strip() if user else ""
+        enricher = LeadOceanEnricher(api_key=api_key, endpoint_url=lo_endpoint or None)
+        wl_client = None
 
-    lo_endpoint = (user_keys.get("leadocean_endpoint") or "").strip() if user else ""
     serper_k = (user_keys.get("serper_key") or os.environ.get("SERPER_API_KEY", "")).strip()
     serp_k = (user_keys.get("serpapi_key") or os.environ.get("SERPAPI_KEY", "")).strip()
-    enricher = LeadOceanEnricher(api_key=api_key, endpoint_url=lo_endpoint or None)
     enriched_results: List[Dict[str, Any]] = []
 
     for idx, r in enumerate(records):
-        # Check if already has both email and phone when overwrite is False
         existing_email = r.get("email") or r.get("Email") or (r.get("customFields", {}) or {}).get("Email")
         existing_phone = r.get("phone") or r.get("Phone") or (r.get("customFields", {}) or {}).get("Phone")
-        if existing_email and existing_phone and not overwrite:
-            enriched_results.append(dict(r))
-            continue
+        if provider_mode == "wizleads":
+            if existing_email and not overwrite:
+                enriched_results.append(dict(r))
+                continue
+        else:
+            if existing_email and existing_phone and not overwrite:
+                enriched_results.append(dict(r))
+                continue
 
         # 1. Search for LinkedIn profile URL across all fields & values
         person_li = (
@@ -2396,6 +2504,60 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
             except Exception:
                 pass
 
+        if provider_mode == "wizleads":
+            out_record = dict(r)
+            if "customFields" not in out_record or not isinstance(out_record["customFields"], dict):
+                out_record["customFields"] = {}
+
+            try:
+                wl_res = wl_client.enrich_person_contact(
+                    name=str(person_name).strip(),
+                    website=str(comp_site).strip(),
+                    linkedin_url=str(person_li).strip(),
+                    want_email=True,
+                )
+            except WizLeadsCreditError as wce:
+                out_record["enrichmentStatus"] = "out_of_credits"
+                out_record["notes"] = wce.message
+                out_record["customFields"]["Enrich Status"] = "out_of_credits"
+                enriched_results.append(out_record)
+                for remaining_rec in records[idx + 1:]:
+                    enriched_results.append(dict(remaining_rec))
+                return {
+                    "status": "out_of_credits",
+                    "outOfCredits": True,
+                    "provider": "wizleads",
+                    "message": f"WizLeads: {wce.message}",
+                    "results": enriched_results,
+                }
+            except Exception as wex:
+                out_record["enrichmentStatus"] = "error"
+                out_record["notes"] = f"WizLeads error: {wex}"
+                out_record["customFields"]["Enrich Status"] = "error"
+                enriched_results.append(out_record)
+                continue
+
+            found_email = (wl_res.get("email") or "").strip()
+            out_record["customFields"]["Enrich Source"] = "WizLeads (Email ID Only)"
+            if found_email:
+                out_record["email"] = found_email
+                out_record["emailStatus"] = "verified"
+                out_record["customFields"]["Email"] = found_email
+                out_record["customFields"]["Enrich Status"] = "found"
+                out_record["enrichmentStatus"] = "enriched"
+                out_record["confidenceScore"] = 95
+                out_record["lastEnrichedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                out_record["notes"] = wl_res.get("notes") or f"WizLeads matched email: {found_email}"
+            else:
+                out_record["enrichmentStatus"] = "not_found"
+                out_record["customFields"]["Enrich Status"] = "not_found"
+                out_record["notes"] = wl_res.get("notes") or "No email ID found via WizLeads."
+
+            enriched_results.append(out_record)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+
         res = enricher.enrich_single(
             company=str(comp_name).strip(),
             website=str(comp_site).strip(),
@@ -2409,6 +2571,7 @@ def enrich_contacts(payload: ContactEnrichPayload, authorization: Optional[str] 
         out_record = dict(r)
         if "customFields" not in out_record or not isinstance(out_record["customFields"], dict):
             out_record["customFields"] = {}
+        out_record["customFields"]["Enrich Source"] = "LeadOcean"
 
         # Save resolved LinkedIn URL and name if auto-discovered
         if res.decision_maker_linkedin and not out_record.get("linkedinUrl"):

@@ -17,6 +17,9 @@ export interface UserApiKeys {
   leadoceanApiKey?: string;
   leadocean_endpoint?: string;
   leadoceanEndpoint?: string;
+  wizleads_api_key?: string;
+  wizleadsApiKey?: string;
+  wizleadsKey?: string;
   apify_token?: string;
   openai_api_key?: string;
   default_engine?: 'serpapi' | 'serper';
