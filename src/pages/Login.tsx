@@ -6,19 +6,13 @@ import {
   Eye,
   EyeOff,
   ShieldCheck,
-  Sparkles,
   ArrowRight,
-  CheckCircle2,
-  Server,
   Layers,
   KeyRound,
   AlertCircle,
-  Globe,
-  Terminal,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/Button';
-import { getApiBaseUrl, setCustomApiBaseUrl } from '../config/api';
 
 export const Login: React.FC = () => {
   const [email, setEmail] = useState('');
@@ -32,16 +26,6 @@ export const Login: React.FC = () => {
   const location = useLocation();
 
   const from = (location.state as any)?.from?.pathname || '/';
-
-  const [currentApiBase, setCurrentApiBase] = useState<string>(() => getApiBaseUrl());
-
-  const handleSwitchBackend = (url: string) => {
-    setCustomApiBaseUrl(url);
-    setCurrentApiBase(url);
-    setErrorMessage(null);
-  };
-
-  const isLocalBackend = currentApiBase.includes('127.0.0.1') || currentApiBase.includes('localhost');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +46,7 @@ export const Login: React.FC = () => {
         setErrorMessage(res.error || 'Invalid email or password.');
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Unable to connect to server. Ensure backend is running.');
+      setErrorMessage(err.message || 'Unable to sign in right now. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -87,10 +71,6 @@ export const Login: React.FC = () => {
       <div className="w-full max-w-md relative z-10 space-y-6">
         {/* Header / Brand */}
         <div className="text-center space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold tracking-wide">
-            <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-            Enterprise Lead Intelligence Suite
-          </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center justify-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/30">
               <Layers className="w-4 h-4" />
@@ -98,7 +78,7 @@ export const Login: React.FC = () => {
             AI Auto Scrapper
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Sign in with your backend-provisioned credentials
+            Sign in with your account credentials
           </p>
         </div>
 
@@ -116,30 +96,14 @@ export const Login: React.FC = () => {
           </div>
 
           {errorMessage && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 space-y-2.5 text-xs text-rose-300">
+            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div className="space-y-0.5 leading-relaxed">
-                  <span className="font-semibold block text-rose-200">Backend Connection Notice</span>
+                  <span className="font-semibold block text-rose-200">Sign-in Error</span>
                   <span>{errorMessage}</span>
                 </div>
               </div>
-              {isLocalBackend && (
-                <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchBackend('https://ai-auto-scrapper-backend.onrender.com')}
-                    className="px-2.5 py-1 text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors flex items-center gap-1 cursor-pointer shadow-xs"
-                  >
-                    <Globe className="w-3 h-3" />
-                    Switch to Cloud Backend
-                  </button>
-                  <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <Terminal className="w-3 h-3 text-slate-500" />
-                    Run: <code className="bg-slate-950 px-1 py-0.5 rounded text-amber-300 font-mono">npm run server</code>
-                  </span>
-                </div>
-              )}
             </div>
           )}
 
@@ -213,50 +177,6 @@ export const Login: React.FC = () => {
               )}
             </Button>
           </form>
-
-
-            {/* Backend Endpoint Selector */}
-            <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
-              <div className="flex items-center gap-1.5 text-slate-400 truncate max-w-[220px]">
-                <Server className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <span className="text-slate-300 font-mono text-[10px] truncate">{currentApiBase}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  handleSwitchBackend(
-                    isLocalBackend
-                      ? 'https://ai-auto-scrapper-backend.onrender.com'
-                      : 'http://127.0.0.1:8000'
-                  )
-                }
-                className="text-blue-400 hover:text-blue-300 font-semibold cursor-pointer shrink-0 ml-2 text-[11px]"
-              >
-                {isLocalBackend ? 'Use Cloud (Render)' : 'Use Local (8000)'}
-              </button>
-            </div>
-
-            {/* Backend Provisioned Notice (No Sign-up Form) */}
-            <div className="p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/80 text-[11px] text-slate-400 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-slate-300 font-semibold">
-                <Server className="w-3.5 h-3.5 text-blue-400" />
-                <span>Backend Managed Access</span>
-              </div>
-              <p className="leading-relaxed">
-                New user accounts are created directly on the backend server.
-                Each user manages their own dedicated SerpAPI, Serper, and Gemini keys privately.
-              </p>
-            </div>
-          </div>
-
-        {/* Footer info */}
-        <div className="text-center text-[11px] text-slate-500 flex items-center justify-center gap-4">
-          <span className="flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            Per-User API Isolation
-          </span>
-          <span>•</span>
-          <span>FastAPI + SQLite Engine</span>
         </div>
       </div>
     </div>
