@@ -29,6 +29,10 @@ from urllib.parse import parse_qs, quote_plus, urlparse
 
 import requests
 from bs4 import BeautifulSoup
+try:
+    import primp as _primp
+except ImportError:
+    _primp = None
 
 try:
     from ddgs import DDGS
@@ -152,15 +156,26 @@ def parse_bing_html(html):
 
 
 _bing = requests.Session()
+_bing_primp = _primp.Client(timeout=8) if _primp is not None else None
 
 
-def search_bing(query, page):
+def _bing_fetch(query, page):
     first = (page - 1) * 10 + 1
     url = f'https://www.bing.com/search?q={quote_plus(query)}&first={first}&count=10&setlang=en-US&cc=US&mkt=en-US'
+    if _bing_primp is not None:
+        try:
+            r = _bing_primp.get(url)
+            if r.status_code in (403, 429) or 'captcha' in r.text.lower()[:5000]:
+                raise Blocked(f'bing {r.status_code}')
+            if r.status_code == 200:
+                return parse_bing_html(r.text)
+        except Blocked:
+            raise
+        except Exception:
+            pass
     headers = {'User-Agent': random.choice(UA), 'Accept-Language': 'en-US,en;q=0.9',
                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                'Referer': 'https://www.bing.com/'}
-    last = None
     try:
         r = _bing.get(url, headers=headers, timeout=8)
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:   # Bing resets/times out when it dislikes cloud IPs
@@ -169,6 +184,13 @@ def search_bing(query, page):
         raise Blocked(f'bing {r.status_code}')
     r.raise_for_status()
     return parse_bing_html(r.text)
+
+
+def search_bing(query, page):
+    out = _bing_fetch(query, page)
+    if not out and '"' in query:
+        out = _bing_fetch(query.replace('"', ''), page)
+    return out
 
 
 DELAY_RANGE = (0.5, 1.5)                 # seconds each worker pauses after a search (random)
@@ -181,24 +203,31 @@ def search_yahoo(query, page):
         raise Blocked('ddgs not installed (pip install ddgs)')
     if not _HAS_DDGS_V9:
         raise Blocked('yahoo backend requires ddgs>=9.0.0')
-    try:
-        clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
-        d = DDGS(timeout=6)
-        res = list(d.text(clean_q, backend='yahoo', max_results=10))
-        return [{'title': x.get('title', ''), 'url': x.get('href', ''), 'snippet': x.get('body', '')} for x in res or []]
-    except Exception as e:
-        if 'No results found' in str(e):
-            return []
-        raise Blocked(f'yahoo: {e}')
+    clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
+    candidates = [clean_q]
+    unquoted = clean_q.replace('"', '')
+    if unquoted != clean_q:
+        candidates.append(unquoted)
+    for q_try in candidates:
+        try:
+            d = DDGS(timeout=6)
+            res = list(d.text(q_try, backend='yahoo', max_results=10))
+            if res:
+                return [{'title': x.get('title', ''), 'url': x.get('href', ''), 'snippet': x.get('body', '')} for x in res]
+        except Exception as e:
+            if 'No results found' in str(e):
+                continue
+            raise Blocked(f'yahoo: {e}')
+    return []
 
 
 def search_ddg(query, page):
     if DDGS is None:
         raise Blocked('ddgs not installed (pip install ddgs)')
     try:
-        clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query)
+        clean_q = re.sub(r'\([A-Za-z0-9\s"_-]+(?:\s+OR\s+[A-Za-z0-9\s"_-]+){2,}\)', 'CEO OR Founder OR Owner', query).replace('"', '')
         res = []
-        backends = ('duckduckgo', 'brave') if _HAS_DDGS_V9 else ('html', 'lite')
+        backends = ('duckduckgo',) if _HAS_DDGS_V9 else ('html', 'lite')
         last_err = None
         for backend_name in backends:
             try:

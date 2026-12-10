@@ -883,11 +883,11 @@ def find_decision_makers(cand_name: str, info: Dict[str, Any], crit: Criteria, i
     generic = is_generic_name(cand_name)
     loc = crit.city or crit.state or crit.country
 
-    titles_or = " OR ".join(f'"{t}"' for t in crit.titles[:4]) if crit.titles else '"CEO" OR "Founder" OR "Director" OR "VP"'
+    titles_or = " OR ".join(t for t in crit.titles[:4]) if crit.titles else "CEO OR Founder OR Director OR VP"
     queries = [
         f'site:linkedin.com/in "{disp}" ({titles_or})',
-        f'site:linkedin.com/in "{disp}" ("CEO" OR "Founder" OR "Owner")',
-        f'site:linkedin.com/in "{disp}" "{loc}"' if loc else f'site:linkedin.com/in "{disp}"',
+        f'site:linkedin.com/in "{disp}" CEO OR Founder OR Owner',
+        f'site:linkedin.com/in "{disp}" {loc}' if loc else f'site:linkedin.com/in "{disp}"',
     ]
     queries = [q for q in queries if q]
 
@@ -959,18 +959,18 @@ def generate_jobs_for_page(crit: Criteria, page: int, seen_keys: Set[Tuple[str, 
         if term not in search_kws:
             search_kws.append(term)
 
-    # Company queries
+    # Company queries (prioritize unquoted queries for high yield on Yahoo/Bing)
     for kw in search_kws[:3]:
         for loc in loc_variants[:2]:
-            q1 = f'site:linkedin.com/company "{kw}" "{loc}"'
-            if (q1, page) not in seen_keys:
-                seen_keys.add((q1, page))
-                jobs.append({"kind": "company", "page": page, "key": f"co|{kw}|{loc}|p{page}", "q": q1})
-
             q2 = f"site:linkedin.com/company {kw} {loc}"
             if (q2, page) not in seen_keys:
                 seen_keys.add((q2, page))
                 jobs.append({"kind": "company", "page": page, "key": f"co_u|{kw}|{loc}|p{page}", "q": q2})
+
+            q1 = f'site:linkedin.com/company "{kw}" "{loc}"'
+            if (q1, page) not in seen_keys:
+                seen_keys.add((q1, page))
+                jobs.append({"kind": "company", "page": page, "key": f"co|{kw}|{loc}|p{page}", "q": q1})
 
     # Leadership queries rotated across pages
     role_tiers = [
@@ -986,17 +986,17 @@ def generate_jobs_for_page(crit: Criteria, page: int, seen_keys: Set[Tuple[str, 
     loc_main = loc_variants[0]
     for kw in search_kws[:3]:
         for role in roles:
-            pq = f'site:linkedin.com/in "{loc_main}" "{kw}" "{role}"'
+            pq = f"site:linkedin.com/in {kw} {role} {loc_main}"
             if (pq, page) not in seen_keys:
                 seen_keys.add((pq, page))
-                jobs.append({"kind": "people", "page": page, "key": f"ppl|{kw}|{loc_main}|{role}|p{page}", "q": pq})
+                jobs.append({"kind": "people", "page": page, "key": f"ppl_u|{kw}|{loc_main}|{role}|p{page}", "q": pq})
 
             if page >= 2 and len(loc_variants) > 1:
                 loc_sec = loc_variants[1]
-                pq2 = f'site:linkedin.com/in "{loc_sec}" "{kw}" "{role}"'
+                pq2 = f"site:linkedin.com/in {kw} {role} {loc_sec}"
                 if (pq2, page) not in seen_keys:
                     seen_keys.add((pq2, page))
-                    jobs.append({"kind": "people", "page": page, "key": f"ppl|{kw}|{loc_sec}|{role}|p{page}", "q": pq2})
+                    jobs.append({"kind": "people", "page": page, "key": f"ppl_u|{kw}|{loc_sec}|{role}|p{page}", "q": pq2})
 
     return jobs
 
